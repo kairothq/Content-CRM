@@ -338,8 +338,8 @@ export function createVideo(
   };
 }
 
-// Helper to add work days supporting decimal values
-function addWorkDaysDecimal(
+// Helper to add work days supporting decimal values (reserved for future use)
+function _addWorkDaysDecimal(
   startDate: Date,
   numDays: number,
   personId: string,

@@ -10,7 +10,7 @@ import {
   differenceInDays,
   isSameDay,
 } from 'date-fns';
-import { Download, ChevronLeft, ChevronRight, Plus, Minus } from 'lucide-react';
+import { Download, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useApp } from '../lib/store';
 import { generateCalendarEvents, generateICS, isWorkDay } from '../lib/scheduler';
 import type { Video, CalendarEvent } from '../lib/types';
@@ -170,7 +170,7 @@ export function Timeline() {
 
   // Non-published videos for rows
   const activeVideos = videos.filter((v) => v.status !== 'published' && !v.isPaused);
-  const pausedVideos = videos.filter((v) => v.isPaused);
+  const _pausedVideos = videos.filter((v) => v.isPaused); // Reserved for future use
 
   return (
     <div className="space-y-6 animate-slide-up">

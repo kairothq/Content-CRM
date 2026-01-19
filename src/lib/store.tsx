@@ -22,7 +22,7 @@ import {
   loadFromSupabase,
   syncToSupabase,
   testConnection,
-  deleteVideo as deleteVideoFromSupabase,
+  deleteVideo as _deleteVideoFromSupabase, // Reserved for future use
 } from './supabase';
 
 // Extended state with Supabase status
