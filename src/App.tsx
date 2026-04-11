@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { AppProvider, useCurrentView } from './lib/store';
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './components/Dashboard';
@@ -7,9 +8,12 @@ import { Timeline } from './components/Timeline';
 import { Simulator } from './components/Simulator';
 import { Resources } from './components/Resources';
 import { Settings } from './components/Settings';
+import { Welcome, useWelcome } from './components/Welcome';
 
 function AppContent() {
   const { view } = useCurrentView();
+  const { seen } = useWelcome();
+  const [showWelcome, setShowWelcome] = useState(!seen);
 
   const renderView = () => {
     switch (view) {
@@ -34,6 +38,7 @@ function AppContent() {
 
   return (
     <div className="flex min-h-screen bg-void">
+      {showWelcome && <Welcome onComplete={() => setShowWelcome(false)} />}
       <Sidebar />
       <main className="flex-1 ml-64 p-8 grid-pattern noise">
         <div className="relative z-10">{renderView()}</div>
