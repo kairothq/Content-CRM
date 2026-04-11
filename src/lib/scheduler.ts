@@ -339,6 +339,7 @@ export function createVideo(
 }
 
 // Helper to add work days supporting decimal values (reserved for future use)
+// @ts-expect-error Reserved for future use
 function _addWorkDaysDecimal(
   startDate: Date,
   numDays: number,

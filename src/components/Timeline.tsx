@@ -170,7 +170,8 @@ export function Timeline() {
 
   // Non-published videos for rows
   const activeVideos = videos.filter((v) => v.status !== 'published' && !v.isPaused);
-  const _pausedVideos = videos.filter((v) => v.isPaused); // Reserved for future use
+  // @ts-expect-error Reserved for future use
+  const _pausedVideos = videos.filter((v) => v.isPaused);
 
   return (
     <div className="space-y-6 animate-slide-up">
