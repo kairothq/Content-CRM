@@ -24,8 +24,8 @@ export function Help({ onClose }: HelpProps) {
           <section>
             <h3 className="text-lg font-semibold text-bright mb-3">Overview</h3>
             <p className="text-text leading-relaxed">
-              This tool helps you plan and track your video content production pipeline.
-              It automatically schedules videos based on your constraints (shoot days,
+              This tool helps you plan and track your content production pipeline.
+              It automatically schedules projects based on your constraints (shoot days,
               editor availability, etc.) and shows you what needs to be done and when.
             </p>
           </section>
@@ -35,25 +35,35 @@ export function Help({ onClose }: HelpProps) {
             <h3 className="text-lg font-semibold text-bright mb-3">Key Concepts</h3>
             <div className="space-y-4">
               <div className="bg-elevated rounded-lg p-4">
-                <h4 className="font-medium text-accent mb-2">Video Phases</h4>
-                <p className="text-subtle text-sm mb-2">Each video goes through these phases:</p>
+                <h4 className="font-medium text-accent mb-2">Project Phases</h4>
+                <p className="text-subtle text-sm mb-2">Each project goes through these phases:</p>
                 <ol className="text-sm text-text space-y-1 ml-4 list-decimal">
                   <li><strong>Script</strong> - You write the script (1-2 days)</li>
                   <li><strong>Storyboard</strong> - Editor creates storyboard (2 days)</li>
-                  <li><strong>Shoot</strong> - You shoot the video (Saturdays only, max 3 videos)</li>
+                  <li><strong>Shoot</strong> - You shoot the footage (Saturdays only, max 3 projects)</li>
                   <li><strong>Edit</strong> - Editor edits the footage (2 days)</li>
                   <li><strong>Polish</strong> - Editor adds finishing touches (1 day)</li>
                   <li><strong>Review</strong> - You review and approve (1 day)</li>
-                  <li><strong>Ready</strong> - Video is ready to publish</li>
+                  <li><strong>Ready</strong> - Project is ready to publish</li>
                 </ol>
               </div>
 
               <div className="bg-elevated rounded-lg p-4">
-                <h4 className="font-medium text-accent mb-2">Video Types</h4>
+                <h4 className="font-medium text-accent mb-2">Project Types</h4>
                 <ul className="text-sm text-text space-y-1 ml-4 list-disc">
                   <li><span className="text-personal">Personal</span> - Your regular content</li>
                   <li><span className="text-client">Client</span> - Client work with hard deadlines</li>
-                  <li><span className="text-warning">Sponsored</span> - Videos with sponsor commitments</li>
+                  <li><span className="text-warning">Sponsored</span> - Projects with sponsor commitments</li>
+                </ul>
+              </div>
+
+              <div className="bg-elevated rounded-lg p-4">
+                <h4 className="font-medium text-accent mb-2">Project Status</h4>
+                <ul className="text-sm text-text space-y-1 ml-4 list-disc">
+                  <li><strong>Active</strong> - Project is currently in production</li>
+                  <li><strong>Paused</strong> - Project is on hold</li>
+                  <li><strong>Completed</strong> - All phases done, ready to publish</li>
+                  <li><strong>Published</strong> - Project has been published</li>
                 </ul>
               </div>
             </div>
@@ -66,12 +76,12 @@ export function Help({ onClose }: HelpProps) {
               <ViewCard
                 icon={<FileText size={20} />}
                 title="Dashboard"
-                description="Overview of your buffer status, upcoming deadlines, and quick stats. The buffer gauge shows how many videos are ready to publish."
+                description="Overview of your buffer status, upcoming deadlines, and quick stats. The buffer gauge shows how many projects are ready to publish."
               />
               <ViewCard
                 icon={<Kanban size={20} />}
                 title="Pipeline"
-                description="Kanban board showing videos in each stage. Drag cards to move between stages, click the edit icon to modify details, or use 'Advance' to move to the next status."
+                description="Kanban board showing projects in each stage. Drag cards to move between stages, click the edit icon to modify details, or use 'Advance' to move to the next status."
               />
               <ViewCard
                 icon={<Calendar size={20} />}
@@ -81,12 +91,12 @@ export function Help({ onClose }: HelpProps) {
               <ViewCard
                 icon={<CalendarDays size={20} />}
                 title="Timeline"
-                description="Gantt-style view showing video phases across time. Navigate weeks with arrows and export to .ics for calendar integration."
+                description="Gantt-style view showing project phases across time. Navigate weeks with arrows and export to .ics for calendar integration."
               />
               <ViewCard
                 icon={<FlaskConical size={20} />}
                 title="What-If Simulator"
-                description="Test scenarios like taking days off, adding videos, or changing cadence. See how changes affect your schedule before committing."
+                description="Test scenarios like taking days off, adding projects, or changing cadence. See how changes affect your schedule before committing."
               />
               <ViewCard
                 icon={<Users size={20} />}
@@ -106,23 +116,23 @@ export function Help({ onClose }: HelpProps) {
             <h3 className="text-lg font-semibold text-bright mb-3">Tips</h3>
             <ul className="text-sm text-text space-y-2 ml-4 list-disc">
               <li>
-                <strong>Buffer is key:</strong> Aim to have 2+ videos in "Ready" status at all times.
+                <strong>Buffer is key:</strong> Aim to have 2+ projects in "Completed" status at all times.
                 The buffer gauge on the Dashboard shows your safety level.
               </li>
               <li>
-                <strong>Plan shoots carefully:</strong> You can only shoot on Saturdays (max 3 videos).
-                Script multiple videos before each shoot day.
+                <strong>Plan shoots carefully:</strong> You can only shoot on Saturdays (max 3 projects).
+                Script multiple projects before each shoot day.
               </li>
               <li>
-                <strong>Client videos have priority:</strong> Videos with client deadlines show warnings
+                <strong>Client projects have priority:</strong> Projects with client deadlines show warnings
                 when the deadline is approaching.
               </li>
               <li>
-                <strong>Use What-If:</strong> Before taking a day off or adding a rush video,
+                <strong>Use What-If:</strong> Before taking a day off or adding a rush project,
                 use the simulator to see the impact on your schedule.
               </li>
               <li>
-                <strong>Edit videos:</strong> Click the edit icon (pencil) on any video card
+                <strong>Edit projects:</strong> Click the edit icon (pencil) on any project card
                 in the Pipeline to change title, type, deadline, or status.
               </li>
             </ul>
@@ -132,17 +142,17 @@ export function Help({ onClose }: HelpProps) {
           <section>
             <h3 className="text-lg font-semibold text-bright mb-3">How Scheduling Works</h3>
             <p className="text-text text-sm leading-relaxed">
-              When you add a video, the system automatically calculates the earliest possible
+              When you add a project, the system automatically calculates the earliest possible
               dates for each phase based on:
             </p>
             <ul className="text-sm text-text space-y-1 ml-4 mt-2 list-disc">
               <li>Your work days and days off</li>
-              <li>Editor's availability (can't overlap on multiple videos)</li>
+              <li>Editor's availability (can't overlap on multiple projects)</li>
               <li>Shoot day constraints (Saturdays only)</li>
               <li>Phase dependencies (e.g., edit can't start before shoot)</li>
             </ul>
             <p className="text-subtle text-sm mt-2">
-              The "Ready by" date shown on each video card is when you can expect the video
+              The "Ready by" date shown on each project card is when you can expect the project
               to be ready for publishing.
             </p>
           </section>

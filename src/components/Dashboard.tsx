@@ -6,39 +6,45 @@ import {
   AlertTriangle,
   TrendingUp,
   Calendar,
-  Video,
+  Clapperboard,
   ArrowRight,
 } from 'lucide-react';
 import { useApp } from '../lib/store';
 import { calculateBufferStatus, detectConflicts } from '../lib/scheduler';
 import { BufferGauge } from './BufferGauge';
+import type { Project, ProjectPhase } from '../lib/types';
 
 export function Dashboard() {
   const { state, dispatch } = useApp();
-  const { videos, config } = state;
+  const { projects, config } = state;
 
   const bufferStatus = useMemo(
-    () => calculateBufferStatus(videos, config),
-    [videos, config]
+    () => calculateBufferStatus(projects, config),
+    [projects, config]
   );
 
   const conflicts = useMemo(
-    () => detectConflicts(videos, config),
-    [videos, config]
+    () => detectConflicts(projects, config),
+    [projects, config]
   );
 
-  const publishedVideos = videos.filter((v) => v.status === 'published');
-  const readyVideos = videos.filter((v) => v.status === 'ready');
-  const inProgressVideos = videos.filter(
-    (v) => v.status !== 'published' && v.status !== 'ready' && v.status !== 'idea'
+  const publishedProjects = projects.filter((p) => p.status === 'published');
+  const readyProjects = projects.filter((p) =>
+    p.status !== 'published' && p.phases.every((ph) => ph.status === 'completed')
+  );
+  const inProgressProjects = projects.filter(
+    (p) =>
+      p.status !== 'published' &&
+      !p.phases.every((ph) => ph.status === 'completed') &&
+      p.status !== 'paused'
   );
 
-  // Next video to be ready
-  const nextVideo = inProgressVideos[0];
+  // Next project to be ready
+  const nextProject = inProgressProjects[0];
 
   // Upcoming deadlines
-  const upcomingDeadlines = videos
-    .filter((v) => v.publishDate && v.status !== 'published')
+  const upcomingDeadlines = projects
+    .filter((p) => p.publishDate && p.status !== 'published')
     .sort((a, b) => {
       if (!a.publishDate || !b.publishDate) return 0;
       return parseISO(a.publishDate).getTime() - parseISO(b.publishDate).getTime();
@@ -64,21 +70,21 @@ export function Dashboard() {
           <StatCard
             icon={<CheckCircle2 className="text-safe" />}
             label="Ready to Publish"
-            value={readyVideos.length}
-            sublabel={`Target: ${config.constraints.targetBufferVideos}`}
-            status={readyVideos.length >= config.constraints.targetBufferVideos ? 'safe' : 'warning'}
+            value={readyProjects.length}
+            sublabel={`Target: ${config.targetBufferVideos}`}
+            status={readyProjects.length >= config.targetBufferVideos ? 'safe' : 'warning'}
           />
           <StatCard
             icon={<Clock className="text-info" />}
             label="In Pipeline"
-            value={inProgressVideos.length}
-            sublabel="Videos being worked on"
+            value={inProgressProjects.length}
+            sublabel="Projects being worked on"
           />
           <StatCard
-            icon={<Video className="text-accent" />}
+            icon={<Clapperboard className="text-accent" />}
             label="Published"
-            value={publishedVideos.length}
-            sublabel="Total videos shipped"
+            value={publishedProjects.length}
+            sublabel="Total projects shipped"
           />
         </div>
       </div>
@@ -107,36 +113,36 @@ export function Dashboard() {
         <div className="bg-surface rounded-xl p-6 border border-white/5">
           <h2 className="text-lg font-semibold text-bright mb-4 flex items-center gap-2">
             <TrendingUp size={20} className="text-accent" />
-            Next Video Progress
+            Next Project Progress
           </h2>
 
-          {nextVideo ? (
+          {nextProject ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
-                <span className="text-xl font-bold text-bright">{nextVideo.title}</span>
+                <span className="text-xl font-bold text-bright">{nextProject.title}</span>
                 <span className="px-3 py-1 rounded-full text-xs font-mono bg-accent/20 text-accent">
-                  {nextVideo.status.replace('_', ' ')}
+                  {nextProject.status.replace('_', ' ')}
                 </span>
               </div>
 
               {/* Phase Progress */}
               <div className="space-y-3">
-                {Object.entries(nextVideo.phases).map(([name, phase]) => (
-                  <PhaseRow key={name} name={name} phase={phase} />
+                {nextProject.phases.map((phase) => (
+                  <PhaseRow key={phase.name} phase={phase} />
                 ))}
               </div>
 
-              {nextVideo.publishDate && (
+              {nextProject.publishDate && (
                 <div className="pt-4 border-t border-white/10 flex items-center justify-between">
                   <span className="text-subtle">Expected Ready</span>
                   <span className="font-mono text-bright">
-                    {format(parseISO(nextVideo.publishDate), 'EEE, MMM d')}
+                    {format(parseISO(nextProject.publishDate), 'EEE, MMM d')}
                   </span>
                 </div>
               )}
             </div>
           ) : (
-            <p className="text-subtle">No videos in progress</p>
+            <p className="text-subtle">No projects in progress</p>
           )}
         </div>
 
@@ -149,8 +155,8 @@ export function Dashboard() {
 
           {upcomingDeadlines.length > 0 ? (
             <div className="space-y-3">
-              {upcomingDeadlines.map((video) => (
-                <DeadlineRow key={video.id} video={video} />
+              {upcomingDeadlines.map((project) => (
+                <DeadlineRow key={project.id} project={project} />
               ))}
             </div>
           ) : (
@@ -164,11 +170,11 @@ export function Dashboard() {
         <h2 className="text-lg font-semibold text-bright mb-4">Quick Actions</h2>
         <div className="flex flex-wrap gap-3">
           <button
-            onClick={() => dispatch({ type: 'ADD_VIDEO', payload: { isSponsored: false, videoType: 'personal' } })}
+            onClick={() => dispatch({ type: 'ADD_PROJECT', payload: { isSponsored: false, projectType: 'personal' } })}
             className="px-4 py-2 bg-accent/20 text-accent rounded-lg hover:bg-accent/30 transition-colors flex items-center gap-2"
           >
-            <Video size={16} />
-            Add Video
+            <Clapperboard size={16} />
+            Add Project
           </button>
           <button
             onClick={() => dispatch({ type: 'SET_VIEW', payload: 'simulator' })}
@@ -227,13 +233,7 @@ function StatCard({
   );
 }
 
-function PhaseRow({
-  name,
-  phase,
-}: {
-  name: string;
-  phase: { status: string; startDate?: string; endDate?: string };
-}) {
+function PhaseRow({ phase }: { phase: ProjectPhase }) {
   const statusColors = {
     pending: 'bg-muted',
     in_progress: 'bg-info',
@@ -248,7 +248,7 @@ function PhaseRow({
           statusColors[phase.status as keyof typeof statusColors] || 'bg-muted'
         }`}
       />
-      <span className="text-sm text-text capitalize flex-1">{name}</span>
+      <span className="text-sm text-text capitalize flex-1">{phase.name}</span>
       {phase.startDate && (
         <span className="text-xs font-mono text-subtle">
           {format(parseISO(phase.startDate), 'MMM d')}
@@ -261,10 +261,10 @@ function PhaseRow({
   );
 }
 
-function DeadlineRow({ video }: { video: { id: string; title: string; publishDate?: string } }) {
-  if (!video.publishDate) return null;
+function DeadlineRow({ project }: { project: Pick<Project, 'id' | 'title' | 'publishDate'> }) {
+  if (!project.publishDate) return null;
 
-  const daysUntil = differenceInDays(parseISO(video.publishDate), new Date());
+  const daysUntil = differenceInDays(parseISO(project.publishDate), new Date());
   const urgency =
     daysUntil <= 2 ? 'danger' : daysUntil <= 5 ? 'warning' : 'safe';
 
@@ -276,10 +276,10 @@ function DeadlineRow({ video }: { video: { id: string; title: string; publishDat
 
   return (
     <div className="flex items-center justify-between p-3 bg-elevated rounded-lg">
-      <span className="font-medium text-text">{video.title}</span>
+      <span className="font-medium text-text">{project.title}</span>
       <div className="text-right">
         <p className="font-mono text-sm text-bright">
-          {format(parseISO(video.publishDate), 'EEE, MMM d')}
+          {format(parseISO(project.publishDate), 'EEE, MMM d')}
         </p>
         <p className={`text-xs ${urgencyColors[urgency]}`}>
           {daysUntil === 0

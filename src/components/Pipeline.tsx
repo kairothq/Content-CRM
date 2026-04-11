@@ -1,12 +1,6 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import { format, parseISO, differenceInDays } from 'date-fns';
 import {
-  FileText,
-  Lightbulb,
-  Video,
-  Scissors,
-  CheckCircle2,
-  Upload,
   Trash2,
   Plus,
   Clock,
@@ -16,208 +10,219 @@ import {
   Edit3,
   Pause,
   Play,
+  Layers,
+  ChevronRight,
 } from 'lucide-react';
 import { useApp } from '../lib/store';
-import type { Video as VideoType, VideoStatus } from '../lib/types';
+import type { Project, ProjectPhase, WorkflowTemplate } from '../lib/types';
 
-const stages: {
-  id: string;
-  label: string;
-  icon: React.ReactNode;
-  color: string;
-  statuses: VideoStatus[];
-}[] = [
-  {
-    id: 'scripting',
-    label: 'Scripting',
-    icon: <FileText size={16} />,
-    color: '#e8ff47',
-    statuses: ['idea', 'scripting', 'script_done'],
-  },
-  {
-    id: 'storyboard',
-    label: 'Storyboard',
-    icon: <Lightbulb size={16} />,
-    color: '#70a1ff',
-    statuses: ['storyboarding', 'storyboard_review', 'ready_to_shoot'],
-  },
-  {
-    id: 'shooting',
-    label: 'Shooting',
-    icon: <Video size={16} />,
-    color: '#ff4757',
-    statuses: ['shooting', 'shot_done'],
-  },
-  {
-    id: 'editing',
-    label: 'Editing',
-    icon: <Scissors size={16} />,
-    color: '#ffa502',
-    statuses: ['editing', 'edit_review', 'polishing'],
-  },
-  {
-    id: 'ready',
-    label: 'Ready',
-    icon: <CheckCircle2 size={16} />,
-    color: '#2ed573',
-    statuses: ['ready'],
-  },
-  {
-    id: 'published',
-    label: 'Published',
-    icon: <Upload size={16} />,
-    color: '#a4b0be',
-    statuses: ['published'],
-  },
-];
+// Derive a stable color for a phase name
+const PHASE_COLORS: Record<string, string> = {
+  Script: '#e8ff47',
+  Storyboard: '#70a1ff',
+  Shoot: '#ff4757',
+  Edit: '#ffa502',
+  Polish: '#2ed573',
+  Review: '#a4b0be',
+};
 
-const statusOrder: VideoStatus[] = [
-  'idea', 'scripting', 'script_done',
-  'storyboarding', 'storyboard_review', 'ready_to_shoot',
-  'shooting', 'shot_done',
-  'editing', 'edit_review', 'polishing',
-  'ready', 'published',
-];
+function getPhaseColor(phaseName: string): string {
+  return PHASE_COLORS[phaseName] ?? '#888888';
+}
+
+// Find the current "active" phase of a project — the first non-completed phase.
+function getCurrentPhaseName(project: Project): string | null {
+  const active = project.phases.find((p) => p.status !== 'completed');
+  return active ? active.name : null;
+}
+
+// Collect every unique phase name that appears across all active (non-published) projects,
+// preserving the first-seen ordering so columns stay stable.
+function deriveColumns(projects: Project[]): string[] {
+  const seen = new Set<string>();
+  const order: string[] = [];
+  for (const project of projects) {
+    if (project.status === 'published') continue;
+    for (const phase of project.phases) {
+      if (!seen.has(phase.name)) {
+        seen.add(phase.name);
+        order.push(phase.name);
+      }
+    }
+  }
+  // Always include a "Published" bucket at the end
+  if (!seen.has('Published')) order.push('Published');
+  return order;
+}
 
 export function Pipeline() {
   const { state, dispatch } = useApp();
-  const { videos } = state;
-  const [draggedVideo, setDraggedVideo] = useState<string | null>(null);
-  const [dragOverStage, setDragOverStage] = useState<string | null>(null);
-  const [dragOverVideo, setDragOverVideo] = useState<string | null>(null);
+  const { projects, config } = state;
+  const [draggedProject, setDraggedProject] = useState<string | null>(null);
+  const [dragOverColumn, setDragOverColumn] = useState<string | null>(null);
+  const [dragOverProject, setDragOverProject] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
-  const [editingVideo, setEditingVideo] = useState<VideoType | null>(null);
+  const [editingProject, setEditingProject] = useState<Project | null>(null);
 
-  const getVideosForStage = useCallback((statuses: VideoStatus[]) => {
-    return videos
-      .filter((v) => statuses.includes(v.status))
-      .sort((a, b) => a.priority - b.priority); // Sort by priority
-  }, [videos]);
+  // Derive columns dynamically from current projects
+  const columns = useMemo(() => deriveColumns(projects), [projects]);
 
-  const handleDragStart = (e: React.DragEvent, videoId: string) => {
-    setDraggedVideo(videoId);
+  // Map column name -> projects in that column
+  const getProjectsForColumn = useCallback(
+    (columnName: string) => {
+      if (columnName === 'Published') {
+        return projects
+          .filter((p) => p.status === 'published')
+          .sort((a, b) => a.priority - b.priority);
+      }
+      return projects
+        .filter((p) => p.status !== 'published' && getCurrentPhaseName(p) === columnName)
+        .sort((a, b) => a.priority - b.priority);
+    },
+    [projects]
+  );
+
+  // ---- Drag handlers ----
+  const handleDragStart = (e: React.DragEvent, projectId: string) => {
+    setDraggedProject(projectId);
     e.dataTransfer.effectAllowed = 'move';
   };
 
-  const handleDragOver = (e: React.DragEvent, stageId: string) => {
+  const handleColumnDragOver = (e: React.DragEvent, columnName: string) => {
     e.preventDefault();
-    setDragOverStage(stageId);
+    setDragOverColumn(columnName);
   };
 
-  const handleDragLeave = () => {
-    setDragOverStage(null);
+  const handleColumnDragLeave = () => {
+    setDragOverColumn(null);
   };
 
-  const handleVideoDragOver = (e: React.DragEvent, videoId: string) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (videoId !== draggedVideo) {
-      setDragOverVideo(videoId);
-    }
-  };
-
-  const handleVideoDragLeave = () => {
-    setDragOverVideo(null);
-  };
-
-  const handleVideoDropOn = (e: React.DragEvent, targetVideoId: string) => {
+  const handleProjectDragOver = (e: React.DragEvent, projectId: string) => {
     e.preventDefault();
     e.stopPropagation();
-    setDragOverVideo(null);
-    setDragOverStage(null);
+    if (projectId !== draggedProject) setDragOverProject(projectId);
+  };
 
-    if (!draggedVideo || draggedVideo === targetVideoId) {
-      setDraggedVideo(null);
+  const handleProjectDragLeave = () => {
+    setDragOverProject(null);
+  };
+
+  const handleDropOnProject = (e: React.DragEvent, targetProjectId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverProject(null);
+    setDragOverColumn(null);
+
+    if (!draggedProject || draggedProject === targetProjectId) {
+      setDraggedProject(null);
       return;
     }
 
-    const sourceVideo = videos.find((v) => v.id === draggedVideo);
-    const targetVideo = videos.find((v) => v.id === targetVideoId);
-    if (!sourceVideo || !targetVideo) return;
+    const source = projects.find((p) => p.id === draggedProject);
+    const target = projects.find((p) => p.id === targetProjectId);
+    if (!source || !target) return;
 
-    // Check if they're in the same stage (same status group)
-    const sourceStage = stages.find((s) => s.statuses.includes(sourceVideo.status));
-    const targetStage = stages.find((s) => s.statuses.includes(targetVideo.status));
+    const sourceColumn = source.status === 'published' ? 'Published' : getCurrentPhaseName(source);
+    const targetColumn = target.status === 'published' ? 'Published' : getCurrentPhaseName(target);
 
-    if (sourceStage && targetStage && sourceStage.id === targetStage.id) {
-      // Same stage - swap priorities
+    if (sourceColumn === targetColumn) {
+      // Same column — swap priorities
       dispatch({
-        type: 'SWAP_VIDEO_PRIORITY',
-        payload: { videoId1: draggedVideo, videoId2: targetVideoId },
+        type: 'SWAP_PROJECT_PRIORITY',
+        payload: { projectId1: draggedProject, projectId2: targetProjectId },
       });
     } else {
-      // Different stage - move to target's stage status
-      const newStatus = targetStage?.statuses[0] || targetVideo.status;
-      if (newStatus === 'published') {
-        dispatch({
-          type: 'PUBLISH_VIDEO',
-          payload: { id: draggedVideo, date: format(new Date(), 'yyyy-MM-dd') },
-        });
-      } else {
-        dispatch({
-          type: 'UPDATE_VIDEO_STATUS',
-          payload: { id: draggedVideo, status: newStatus },
-        });
-      }
+      // Different column — advance/move project to target column
+      moveProjectToColumn(draggedProject, targetColumn);
     }
 
-    setDraggedVideo(null);
+    setDraggedProject(null);
   };
 
-  const handleDrop = (e: React.DragEvent, targetStatuses: VideoStatus[]) => {
+  const handleDropOnColumn = (e: React.DragEvent, columnName: string) => {
     e.preventDefault();
-    setDragOverStage(null);
-    setDragOverVideo(null);
+    setDragOverColumn(null);
+    setDragOverProject(null);
+    if (!draggedProject) return;
+    moveProjectToColumn(draggedProject, columnName);
+    setDraggedProject(null);
+  };
 
-    if (!draggedVideo) return;
+  // Move a project so its current active phase matches `columnName`
+  const moveProjectToColumn = (projectId: string, columnName: string | null) => {
+    const project = projects.find((p) => p.id === projectId);
+    if (!project) return;
 
-    const video = videos.find((v) => v.id === draggedVideo);
-    if (!video) return;
-
-    // Get first status of target stage
-    const newStatus = targetStatuses[0];
-
-    if (newStatus === 'published') {
+    if (columnName === 'Published') {
       dispatch({
-        type: 'PUBLISH_VIDEO',
-        payload: { id: draggedVideo, date: format(new Date(), 'yyyy-MM-dd') },
+        type: 'PUBLISH_PROJECT',
+        payload: { id: projectId, date: format(new Date(), 'yyyy-MM-dd') },
+      });
+      return;
+    }
+
+    if (!columnName) return;
+
+    // Mark all phases before the target as completed, target as in_progress, rest as pending
+    const targetIndex = project.phases.findIndex((ph) => ph.name === columnName);
+    if (targetIndex < 0) return;
+
+    const updatedPhases = project.phases.map((ph, i) => ({
+      ...ph,
+      status: (i < targetIndex ? 'completed' : i === targetIndex ? 'in_progress' : 'pending') as ProjectPhase['status'],
+    }));
+
+    dispatch({
+      type: 'UPDATE_PROJECT',
+      payload: { ...project, phases: updatedPhases, status: 'active' },
+    });
+  };
+
+  const handleDelete = (projectId: string) => {
+    if (confirm('Are you sure you want to delete this project?')) {
+      dispatch({ type: 'REMOVE_PROJECT', payload: projectId });
+    }
+  };
+
+  const advanceProject = (project: Project) => {
+    if (project.status === 'published') return;
+
+    const activeIdx = project.phases.findIndex((ph) => ph.status !== 'completed');
+    if (activeIdx < 0) {
+      // All phases complete — publish
+      dispatch({
+        type: 'PUBLISH_PROJECT',
+        payload: { id: project.id, date: format(new Date(), 'yyyy-MM-dd') },
+      });
+      return;
+    }
+
+    const isLast = activeIdx === project.phases.length - 1;
+    if (isLast) {
+      // Last phase — mark done and publish
+      const updatedPhases = project.phases.map((ph, i) =>
+        i === activeIdx ? { ...ph, status: 'completed' as const } : ph
+      );
+      dispatch({
+        type: 'PUBLISH_PROJECT',
+        payload: { id: { ...project, phases: updatedPhases }.id, date: format(new Date(), 'yyyy-MM-dd') },
       });
     } else {
+      // Move to next phase
+      const updatedPhases = project.phases.map((ph, i) => {
+        if (i < activeIdx + 1) return { ...ph, status: 'completed' as const };
+        if (i === activeIdx + 1) return { ...ph, status: 'in_progress' as const };
+        return ph;
+      });
       dispatch({
-        type: 'UPDATE_VIDEO_STATUS',
-        payload: { id: draggedVideo, status: newStatus },
+        type: 'UPDATE_PROJECT',
+        payload: { ...project, phases: updatedPhases },
       });
     }
-
-    setDraggedVideo(null);
   };
 
-  const handleDelete = (videoId: string) => {
-    if (confirm('Are you sure you want to delete this video?')) {
-      dispatch({ type: 'REMOVE_VIDEO', payload: videoId });
-    }
-  };
-
-  const advanceVideo = (video: VideoType) => {
-    const currentIndex = statusOrder.indexOf(video.status);
-    if (currentIndex < statusOrder.length - 1) {
-      const newStatus = statusOrder[currentIndex + 1];
-      if (newStatus === 'published') {
-        dispatch({
-          type: 'PUBLISH_VIDEO',
-          payload: { id: video.id, date: format(new Date(), 'yyyy-MM-dd') },
-        });
-      } else {
-        dispatch({
-          type: 'UPDATE_VIDEO_STATUS',
-          payload: { id: video.id, status: newStatus },
-        });
-      }
-    }
-  };
-
-  const handlePause = (videoId: string) => {
-    dispatch({ type: 'TOGGLE_PAUSE_VIDEO', payload: videoId });
+  const handlePause = (projectId: string) => {
+    dispatch({ type: 'TOGGLE_PAUSE_PROJECT', payload: projectId });
   };
 
   return (
@@ -227,97 +232,116 @@ export function Pipeline() {
         <div>
           <h1 className="text-2xl font-bold text-bright font-display">Pipeline</h1>
           <p className="text-subtle text-sm mt-1">
-            Drag videos between stages or click to advance
+            Drag projects between phases or click to advance
           </p>
         </div>
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="btn btn-primary"
-        >
+        <button onClick={() => setShowAddModal(true)} className="btn btn-primary">
           <Plus size={16} />
-          Add Video
+          Add Project
         </button>
       </div>
 
       {/* Kanban Board */}
       <div className="flex gap-3 overflow-x-auto pb-4" style={{ minHeight: '70vh' }}>
-        {stages.map((stage) => {
-          const stageVideos = getVideosForStage(stage.statuses);
-          const isDragOver = dragOverStage === stage.id;
+        {columns.map((columnName) => {
+          const colProjects = getProjectsForColumn(columnName);
+          const isDragOver = dragOverColumn === columnName;
+          const color = columnName === 'Published' ? '#a4b0be' : getPhaseColor(columnName);
 
           return (
             <div
-              key={stage.id}
+              key={columnName}
               className={`flex-shrink-0 w-64 rounded-xl border transition-colors ${
-                isDragOver
-                  ? 'border-accent bg-accent-dim'
-                  : 'border-white/8 bg-deep'
+                isDragOver ? 'border-accent bg-accent-dim' : 'border-white/8 bg-deep'
               }`}
-              onDragOver={(e) => handleDragOver(e, stage.id)}
-              onDragLeave={handleDragLeave}
-              onDrop={(e) => handleDrop(e, stage.statuses)}
+              onDragOver={(e) => handleColumnDragOver(e, columnName)}
+              onDragLeave={handleColumnDragLeave}
+              onDrop={(e) => handleDropOnColumn(e, columnName)}
             >
               {/* Column Header */}
               <div
                 className="p-3 border-b border-white/8 flex items-center justify-between"
-                style={{ borderTopColor: stage.color, borderTopWidth: '2px', borderTopLeftRadius: '12px', borderTopRightRadius: '12px' }}
+                style={{
+                  borderTopColor: color,
+                  borderTopWidth: '2px',
+                  borderTopLeftRadius: '12px',
+                  borderTopRightRadius: '12px',
+                }}
               >
                 <div className="flex items-center gap-2">
-                  <span style={{ color: stage.color }}>{stage.icon}</span>
-                  <span className="font-medium text-sm text-bright">{stage.label}</span>
+                  <span style={{ color }} className="flex items-center">
+                    <Layers size={14} />
+                  </span>
+                  <span className="font-medium text-sm text-bright">{columnName}</span>
                 </div>
                 <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-surface text-subtle">
-                  {stageVideos.length}
+                  {colProjects.length}
                 </span>
               </div>
 
               {/* Cards */}
               <div className="p-2 space-y-2 min-h-[300px]">
-                {stageVideos.map((video) => (
-                  <VideoCard
-                    key={video.id}
-                    video={video}
-                    stageColor={stage.color}
-                    isDragging={draggedVideo === video.id}
-                    isDropTarget={dragOverVideo === video.id}
+                {colProjects.map((project) => (
+                  <ProjectCard
+                    key={project.id}
+                    project={project}
+                    columnColor={color}
+                    isDragging={draggedProject === project.id}
+                    isDropTarget={dragOverProject === project.id}
                     onDragStart={handleDragStart}
-                    onDragOver={handleVideoDragOver}
-                    onDragLeave={handleVideoDragLeave}
-                    onDrop={handleVideoDropOn}
+                    onDragOver={handleProjectDragOver}
+                    onDragLeave={handleProjectDragLeave}
+                    onDrop={handleDropOnProject}
                     onDelete={handleDelete}
-                    onAdvance={advanceVideo}
-                    onEdit={setEditingVideo}
+                    onAdvance={advanceProject}
+                    onEdit={setEditingProject}
                     onPause={handlePause}
                   />
                 ))}
 
-                {stageVideos.length === 0 && (
-                  <div className="text-center py-8 text-dim text-xs">
-                    Drop here
-                  </div>
+                {colProjects.length === 0 && (
+                  <div className="text-center py-8 text-dim text-xs">Drop here</div>
                 )}
               </div>
             </div>
           );
         })}
+
+        {/* Empty state when no projects */}
+        {columns.length <= 1 && projects.length === 0 && (
+          <div className="flex-1 flex flex-col items-center justify-center gap-4 text-subtle">
+            <Layers size={40} className="opacity-30" />
+            <p>No projects yet. Add one to get started.</p>
+            <button onClick={() => setShowAddModal(true)} className="btn btn-primary">
+              <Plus size={16} />
+              Add Project
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Add Video Modal */}
       {showAddModal && (
-        <AddVideoModal onClose={() => setShowAddModal(false)} />
+        <AddProjectModal
+          templates={config.templates}
+          onClose={() => setShowAddModal(false)}
+        />
       )}
 
-      {/* Edit Video Modal */}
-      {editingVideo && (
-        <EditVideoModal video={editingVideo} onClose={() => setEditingVideo(null)} />
+      {editingProject && (
+        <EditProjectModal
+          project={editingProject}
+          onClose={() => setEditingProject(null)}
+        />
       )}
     </div>
   );
 }
 
-function VideoCard({
-  video,
-  stageColor,
+// ---- Project Card ----
+
+function ProjectCard({
+  project,
+  columnColor,
   isDragging,
   isDropTarget,
   onDragStart,
@@ -329,8 +353,8 @@ function VideoCard({
   onEdit,
   onPause,
 }: {
-  video: VideoType;
-  stageColor: string;
+  project: Project;
+  columnColor: string;
   isDragging: boolean;
   isDropTarget: boolean;
   onDragStart: (e: React.DragEvent, id: string) => void;
@@ -338,36 +362,41 @@ function VideoCard({
   onDragLeave: () => void;
   onDrop: (e: React.DragEvent, id: string) => void;
   onDelete: (id: string) => void;
-  onAdvance: (video: VideoType) => void;
-  onEdit: (video: VideoType) => void;
+  onAdvance: (project: Project) => void;
+  onEdit: (project: Project) => void;
   onPause: (id: string) => void;
 }) {
-  const isClient = video.videoType === 'client';
-  const hasDeadline = video.clientDeadline;
+  const isClient = project.projectType === 'client';
+  const hasDeadline = !!project.deadline;
   const daysToDeadline = hasDeadline
-    ? differenceInDays(parseISO(video.clientDeadline!), new Date())
+    ? differenceInDays(parseISO(project.deadline!), new Date())
     : null;
   const isUrgent = daysToDeadline !== null && daysToDeadline <= 5;
 
+  // Phase mini-progress bar
+  const totalPhases = project.phases.length;
+  const completedPhases = project.phases.filter((p) => p.status === 'completed').length;
+  const progressPct = totalPhases > 0 ? (completedPhases / totalPhases) * 100 : 0;
+
   return (
     <div
-      draggable={!video.isPaused}
-      onDragStart={(e) => !video.isPaused && onDragStart(e, video.id)}
-      onDragOver={(e) => onDragOver(e, video.id)}
+      draggable={!project.isPaused}
+      onDragStart={(e) => !project.isPaused && onDragStart(e, project.id)}
+      onDragOver={(e) => onDragOver(e, project.id)}
       onDragLeave={onDragLeave}
-      onDrop={(e) => onDrop(e, video.id)}
+      onDrop={(e) => onDrop(e, project.id)}
       className={`group p-3 rounded-lg border transition-all ${
         isDropTarget
           ? 'border-accent bg-accent/10 scale-105'
-          : video.isPaused
+          : project.isPaused
           ? 'opacity-60 bg-muted border-white/5'
           : isDragging
           ? 'opacity-50 scale-95 cursor-grabbing'
           : 'bg-surface border-white/8 hover:border-white/15 cursor-grab'
-      } ${isUrgent && !video.isPaused && !isDropTarget ? 'border-danger/50' : ''}`}
+      } ${isUrgent && !project.isPaused && !isDropTarget ? 'border-danger/50' : ''}`}
     >
       {/* Paused Banner */}
-      {video.isPaused && (
+      {project.isPaused && (
         <div className="flex items-center gap-1 text-xs text-warning mb-2 -mt-1">
           <Pause size={10} />
           <span className="font-medium">PAUSED</span>
@@ -377,8 +406,12 @@ function VideoCard({
       {/* Header */}
       <div className="flex items-start justify-between gap-2 mb-2">
         <div className="flex-1 min-w-0">
-          <h4 className={`font-medium text-sm truncate ${video.isPaused ? 'text-subtle' : 'text-bright'}`}>
-            {video.title}
+          <h4
+            className={`font-medium text-sm truncate ${
+              project.isPaused ? 'text-subtle' : 'text-bright'
+            }`}
+          >
+            {project.title}
           </h4>
           <div className="flex items-center gap-2 mt-1">
             {isClient ? (
@@ -392,7 +425,7 @@ function VideoCard({
                 Personal
               </span>
             )}
-            {video.isSponsored && (
+            {project.isSponsored && (
               <span className="tag tag-sponsored">Sponsored</span>
             )}
           </div>
@@ -401,17 +434,21 @@ function VideoCard({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              onPause(video.id);
+              onPause(project.id);
             }}
-            className={`p-1 transition-all ${video.isPaused ? 'text-warning' : 'opacity-0 group-hover:opacity-100 text-subtle hover:text-warning'}`}
-            title={video.isPaused ? 'Resume' : 'Pause'}
+            className={`p-1 transition-all ${
+              project.isPaused
+                ? 'text-warning'
+                : 'opacity-0 group-hover:opacity-100 text-subtle hover:text-warning'
+            }`}
+            title={project.isPaused ? 'Resume' : 'Pause'}
           >
-            {video.isPaused ? <Play size={14} /> : <Pause size={14} />}
+            {project.isPaused ? <Play size={14} /> : <Pause size={14} />}
           </button>
           <button
             onClick={(e) => {
               e.stopPropagation();
-              onEdit(video);
+              onEdit(project);
             }}
             className="opacity-0 group-hover:opacity-100 p-1 text-subtle hover:text-accent transition-all"
           >
@@ -420,7 +457,7 @@ function VideoCard({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              onDelete(video.id);
+              onDelete(project.id);
             }}
             className="opacity-0 group-hover:opacity-100 p-1 text-subtle hover:text-danger transition-all"
           >
@@ -429,14 +466,33 @@ function VideoCard({
         </div>
       </div>
 
+      {/* Phase progress bar */}
+      {totalPhases > 0 && (
+        <div className="mb-2">
+          <div className="flex justify-between text-xs text-subtle mb-1">
+            <span>
+              {completedPhases}/{totalPhases} phases
+            </span>
+          </div>
+          <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full rounded-full transition-all"
+              style={{ width: `${progressPct}%`, backgroundColor: columnColor }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Deadline Warning */}
       {hasDeadline && (
-        <div className={`flex items-center gap-1.5 text-xs mb-2 ${
-          isUrgent ? 'text-danger' : 'text-subtle'
-        }`}>
+        <div
+          className={`flex items-center gap-1.5 text-xs mb-2 ${
+            isUrgent ? 'text-danger' : 'text-subtle'
+          }`}
+        >
           {isUrgent && <AlertTriangle size={12} />}
           <Clock size={12} />
-          <span>Due {format(parseISO(video.clientDeadline!), 'MMM d')}</span>
+          <span>Due {format(parseISO(project.deadline!), 'MMM d')}</span>
           {daysToDeadline !== null && (
             <span className="font-mono">
               ({daysToDeadline <= 0 ? 'Overdue' : `${daysToDeadline}d`})
@@ -445,52 +501,60 @@ function VideoCard({
         </div>
       )}
 
-      {/* Ready Date */}
-      {video.publishDate && video.status !== 'published' && (
-        <div className="flex items-center gap-1.5 text-xs text-subtle">
+      {/* Publish date */}
+      {project.publishDate && project.status !== 'published' && (
+        <div className="flex items-center gap-1.5 text-xs text-subtle mb-2">
           <span>Ready:</span>
           <span className="font-mono text-text">
-            {format(parseISO(video.publishDate), 'MMM d')}
+            {format(parseISO(project.publishDate), 'MMM d')}
           </span>
         </div>
       )}
 
       {/* Quick Advance */}
-      {video.status !== 'published' && (
+      {project.status !== 'published' && (
         <button
           onClick={(e) => {
             e.stopPropagation();
-            onAdvance(video);
+            onAdvance(project);
           }}
-          className="w-full mt-2 py-1.5 text-xs font-medium rounded transition-colors hover:opacity-80"
-          style={{
-            backgroundColor: stageColor,
-            color: '#000',
-          }}
+          className="w-full mt-2 py-1.5 text-xs font-medium rounded flex items-center justify-center gap-1 transition-colors hover:opacity-80"
+          style={{ backgroundColor: columnColor, color: '#000' }}
         >
-          Advance →
+          Advance
+          <ChevronRight size={12} />
         </button>
       )}
     </div>
   );
 }
 
-function AddVideoModal({ onClose }: { onClose: () => void }) {
+// ---- Add Project Modal ----
+
+function AddProjectModal({
+  templates,
+  onClose,
+}: {
+  templates: WorkflowTemplate[];
+  onClose: () => void;
+}) {
   const { dispatch } = useApp();
   const [title, setTitle] = useState('');
-  const [videoType, setVideoType] = useState<'personal' | 'client'>('personal');
+  const [projectType, setProjectType] = useState<'personal' | 'client'>('personal');
   const [isSponsored, setIsSponsored] = useState(false);
-  const [clientDeadline, setClientDeadline] = useState('');
+  const [deadline, setDeadline] = useState('');
+  const [templateId, setTemplateId] = useState(templates[0]?.id ?? '');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     dispatch({
-      type: 'ADD_VIDEO',
+      type: 'ADD_PROJECT',
       payload: {
+        templateId,
         isSponsored,
-        videoType,
+        projectType,
         title: title || undefined,
-        clientDeadline: videoType === 'client' ? clientDeadline : undefined,
+        deadline: projectType === 'client' && deadline ? deadline : undefined,
       },
     });
     onClose();
@@ -499,16 +563,52 @@ function AddVideoModal({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
       <div className="bg-surface rounded-2xl border border-white/10 w-full max-w-md p-6 animate-slide-up">
-        <h2 className="text-xl font-bold text-bright mb-4">Add New Video</h2>
+        <h2 className="text-xl font-bold text-bright mb-4">Add New Project</h2>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Template picker */}
+          {templates.length > 1 && (
+            <div>
+              <label className="block text-sm text-subtle mb-2">Template</label>
+              <select
+                value={templateId}
+                onChange={(e) => setTemplateId(e.target.value)}
+                className="w-full"
+              >
+                {templates.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Selected template phase preview */}
+          {templateId && (
+            <div className="bg-elevated rounded-lg p-3">
+              <p className="text-xs text-subtle mb-2">Phases from template:</p>
+              <div className="flex flex-wrap gap-1">
+                {(templates.find((t) => t.id === templateId)?.phases ?? []).map((ph) => (
+                  <span
+                    key={ph.name}
+                    className="text-xs px-2 py-0.5 rounded-full border border-white/10 text-text"
+                    style={{ borderColor: getPhaseColor(ph.name) + '66' }}
+                  >
+                    {ph.name} ({ph.defaultDuration}d)
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div>
             <label className="block text-sm text-subtle mb-2">Title</label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Video title..."
+              placeholder="Project title..."
               className="w-full"
             />
           </div>
@@ -518,9 +618,9 @@ function AddVideoModal({ onClose }: { onClose: () => void }) {
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setVideoType('personal')}
+                onClick={() => setProjectType('personal')}
                 className={`flex-1 py-2 px-4 rounded-lg flex items-center justify-center gap-2 transition-colors ${
-                  videoType === 'personal'
+                  projectType === 'personal'
                     ? 'bg-personal/20 text-personal border border-personal/30'
                     : 'bg-elevated text-subtle border border-transparent'
                 }`}
@@ -530,9 +630,9 @@ function AddVideoModal({ onClose }: { onClose: () => void }) {
               </button>
               <button
                 type="button"
-                onClick={() => setVideoType('client')}
+                onClick={() => setProjectType('client')}
                 className={`flex-1 py-2 px-4 rounded-lg flex items-center justify-center gap-2 transition-colors ${
-                  videoType === 'client'
+                  projectType === 'client'
                     ? 'bg-client/20 text-client border border-client/30'
                     : 'bg-elevated text-subtle border border-transparent'
                 }`}
@@ -543,13 +643,13 @@ function AddVideoModal({ onClose }: { onClose: () => void }) {
             </div>
           </div>
 
-          {videoType === 'client' && (
+          {projectType === 'client' && (
             <div>
               <label className="block text-sm text-subtle mb-2">Client Deadline</label>
               <input
                 type="date"
-                value={clientDeadline}
-                onChange={(e) => setClientDeadline(e.target.value)}
+                value={deadline}
+                onChange={(e) => setDeadline(e.target.value)}
                 className="w-full"
               />
             </div>
@@ -564,20 +664,16 @@ function AddVideoModal({ onClose }: { onClose: () => void }) {
               className="w-4 h-4"
             />
             <label htmlFor="sponsored" className="text-sm text-text">
-              Sponsored video
+              Sponsored project
             </label>
           </div>
 
           <div className="flex gap-3 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 btn btn-secondary"
-            >
+            <button type="button" onClick={onClose} className="flex-1 btn btn-secondary">
               Cancel
             </button>
             <button type="submit" className="flex-1 btn btn-primary">
-              Add Video
+              Add Project
             </button>
           </div>
         </form>
@@ -586,51 +682,62 @@ function AddVideoModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => void }) {
+// ---- Edit Project Modal ----
+
+function EditProjectModal({
+  project,
+  onClose,
+}: {
+  project: Project;
+  onClose: () => void;
+}) {
   const { dispatch } = useApp();
-  const [title, setTitle] = useState(video.title);
-  const [videoType, setVideoType] = useState<'personal' | 'client'>(video.videoType);
-  const [isSponsored, setIsSponsored] = useState(video.isSponsored);
-  const [clientDeadline, setClientDeadline] = useState(video.clientDeadline || '');
-  const [status, setStatus] = useState<VideoStatus>(video.status);
-  const [notes, setNotes] = useState(video.notes || '');
+  const [title, setTitle] = useState(project.title);
+  const [projectType, setProjectType] = useState(project.projectType);
+  const [isSponsored, setIsSponsored] = useState(project.isSponsored);
+  const [deadline, setDeadline] = useState(project.deadline ?? '');
+  const [notes, setNotes] = useState(project.notes ?? '');
   const [showPhases, setShowPhases] = useState(false);
 
-  // Phase durations
-  const [phases, setPhases] = useState({
-    script: { ...video.phases.script },
-    storyboard: { ...video.phases.storyboard },
-    shoot: { ...video.phases.shoot },
-    edit: { ...video.phases.edit },
-    polish: { ...video.phases.polish },
-    review: { ...video.phases.review },
-  });
+  // Local copy of phases for editing
+  const [phases, setPhases] = useState<ProjectPhase[]>(
+    project.phases.map((ph) => ({ ...ph }))
+  );
 
-  const updatePhaseDuration = (phaseName: keyof typeof phases, duration: number) => {
-    setPhases((prev) => ({
-      ...prev,
-      [phaseName]: { ...prev[phaseName], durationDays: duration, isManualOverride: true },
-    }));
+  const updatePhaseDuration = (phaseName: string, duration: number) => {
+    setPhases((prev) =>
+      prev.map((ph) =>
+        ph.name === phaseName
+          ? { ...ph, durationDays: duration, isManualOverride: true }
+          : ph
+      )
+    );
   };
 
-  const updatePhaseDate = (phaseName: keyof typeof phases, field: 'startDate' | 'endDate', value: string) => {
-    setPhases((prev) => ({
-      ...prev,
-      [phaseName]: { ...prev[phaseName], [field]: value, isManualOverride: true },
-    }));
+  const updatePhaseDate = (
+    phaseName: string,
+    field: 'startDate' | 'endDate',
+    value: string
+  ) => {
+    setPhases((prev) =>
+      prev.map((ph) =>
+        ph.name === phaseName
+          ? { ...ph, [field]: value, isManualOverride: true }
+          : ph
+      )
+    );
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     dispatch({
-      type: 'UPDATE_VIDEO',
+      type: 'UPDATE_PROJECT',
       payload: {
-        ...video,
+        ...project,
         title,
-        videoType,
+        projectType,
         isSponsored,
-        clientDeadline: videoType === 'client' ? clientDeadline : undefined,
-        status,
+        deadline: deadline || undefined,
         notes: notes || undefined,
         phases,
       },
@@ -638,19 +745,10 @@ function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => v
     onClose();
   };
 
-  const phaseLabels = {
-    script: 'Script',
-    storyboard: 'Storyboard',
-    shoot: 'Shoot',
-    edit: 'Edit',
-    polish: 'Polish',
-    review: 'Review',
-  };
-
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
       <div className="bg-surface rounded-2xl border border-white/10 w-full max-w-lg p-6 animate-slide-up max-h-[90vh] overflow-y-auto">
-        <h2 className="text-xl font-bold text-bright mb-4">Edit Video</h2>
+        <h2 className="text-xl font-bold text-bright mb-4">Edit Project</h2>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -659,7 +757,7 @@ function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => v
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Video title..."
+              placeholder="Project title..."
               className="w-full"
             />
           </div>
@@ -669,9 +767,9 @@ function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => v
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setVideoType('personal')}
+                onClick={() => setProjectType('personal')}
                 className={`flex-1 py-2 px-4 rounded-lg flex items-center justify-center gap-2 transition-colors ${
-                  videoType === 'personal'
+                  projectType === 'personal'
                     ? 'bg-personal/20 text-personal border border-personal/30'
                     : 'bg-elevated text-subtle border border-transparent'
                 }`}
@@ -681,9 +779,9 @@ function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => v
               </button>
               <button
                 type="button"
-                onClick={() => setVideoType('client')}
+                onClick={() => setProjectType('client')}
                 className={`flex-1 py-2 px-4 rounded-lg flex items-center justify-center gap-2 transition-colors ${
-                  videoType === 'client'
+                  projectType === 'client'
                     ? 'bg-client/20 text-client border border-client/30'
                     : 'bg-elevated text-subtle border border-transparent'
                 }`}
@@ -694,31 +792,14 @@ function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => v
             </div>
           </div>
 
-          {videoType === 'client' && (
-            <div>
-              <label className="block text-sm text-subtle mb-2">Client Deadline</label>
-              <input
-                type="date"
-                value={clientDeadline}
-                onChange={(e) => setClientDeadline(e.target.value)}
-                className="w-full"
-              />
-            </div>
-          )}
-
           <div>
-            <label className="block text-sm text-subtle mb-2">Status</label>
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value as VideoStatus)}
+            <label className="block text-sm text-subtle mb-2">Deadline</label>
+            <input
+              type="date"
+              value={deadline}
+              onChange={(e) => setDeadline(e.target.value)}
               className="w-full"
-            >
-              {statusOrder.map((s) => (
-                <option key={s} value={s}>
-                  {s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
-                </option>
-              ))}
-            </select>
+            />
           </div>
 
           <div className="flex items-center gap-3">
@@ -730,11 +811,11 @@ function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => v
               className="w-4 h-4"
             />
             <label htmlFor="edit-sponsored" className="text-sm text-text">
-              Sponsored video
+              Sponsored project
             </label>
           </div>
 
-          {/* Phase Durations Toggle */}
+          {/* Phase editing toggle */}
           <div>
             <button
               type="button"
@@ -745,23 +826,30 @@ function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => v
             </button>
           </div>
 
-          {/* Phase Duration Editing */}
           {showPhases && (
             <div className="bg-elevated rounded-lg p-4 space-y-3">
               <p className="text-xs text-subtle mb-2">
-                Modify durations (days) or override specific dates. Manual changes won't be auto-adjusted.
+                Modify durations (days) or override specific start/end dates. Manual
+                changes won't be auto-adjusted by the scheduler.
               </p>
-              {(Object.keys(phaseLabels) as (keyof typeof phases)[]).map((phaseName) => (
-                <div key={phaseName} className="grid grid-cols-4 gap-2 items-center">
-                  <span className="text-sm text-text">{phaseLabels[phaseName]}</span>
+              {phases.map((ph) => (
+                <div key={ph.name} className="grid grid-cols-4 gap-2 items-center">
+                  <span
+                    className="text-sm font-medium truncate"
+                    style={{ color: getPhaseColor(ph.name) }}
+                  >
+                    {ph.name}
+                  </span>
                   <div>
                     <input
                       type="number"
                       min={0.5}
-                      max={10}
+                      max={20}
                       step={0.5}
-                      value={phases[phaseName].durationDays}
-                      onChange={(e) => updatePhaseDuration(phaseName, parseFloat(e.target.value))}
+                      value={ph.durationDays}
+                      onChange={(e) =>
+                        updatePhaseDuration(ph.name, parseFloat(e.target.value))
+                      }
                       className="w-full text-xs py-1 px-2"
                       title="Duration (days)"
                     />
@@ -769,8 +857,10 @@ function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => v
                   <div>
                     <input
                       type="date"
-                      value={phases[phaseName].startDate || ''}
-                      onChange={(e) => updatePhaseDate(phaseName, 'startDate', e.target.value)}
+                      value={ph.startDate ?? ''}
+                      onChange={(e) =>
+                        updatePhaseDate(ph.name, 'startDate', e.target.value)
+                      }
                       className="w-full text-xs py-1 px-1"
                       title="Start date"
                     />
@@ -778,8 +868,10 @@ function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => v
                   <div>
                     <input
                       type="date"
-                      value={phases[phaseName].endDate || ''}
-                      onChange={(e) => updatePhaseDate(phaseName, 'endDate', e.target.value)}
+                      value={ph.endDate ?? ''}
+                      onChange={(e) =>
+                        updatePhaseDate(ph.name, 'endDate', e.target.value)
+                      }
                       className="w-full text-xs py-1 px-1"
                       title="End date"
                     />
@@ -800,11 +892,7 @@ function EditVideoModal({ video, onClose }: { video: VideoType; onClose: () => v
           </div>
 
           <div className="flex gap-3 pt-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 btn btn-secondary"
-            >
+            <button type="button" onClick={onClose} className="flex-1 btn btn-secondary">
               Cancel
             </button>
             <button type="submit" className="flex-1 btn btn-primary">

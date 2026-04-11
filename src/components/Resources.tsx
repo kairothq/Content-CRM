@@ -14,7 +14,7 @@ import { getResourceAllocation, isWorkDay } from '../lib/scheduler';
 
 export function Resources() {
   const { state, dispatch } = useApp();
-  const { videos, config } = state;
+  const { projects, config } = state;
 
   // Calculate date range (2 weeks)
   const today = new Date();
@@ -27,11 +27,11 @@ export function Resources() {
   );
 
   const allocations = useMemo(
-    () => getResourceAllocation(videos, config, { start: startDate, end: endDate }),
-    [videos, config, startDate, endDate]
+    () => getResourceAllocation(projects, config, { start: startDate, end: endDate }),
+    [projects, config, startDate, endDate]
   );
 
-  // Calculate utilization per person per day
+  // Get allocations for a specific person on a specific day
   const getPersonDayAllocation = (personId: string, date: Date) => {
     const dateStr = format(date, 'yyyy-MM-dd');
     return allocations.filter(
@@ -39,7 +39,7 @@ export function Resources() {
     );
   };
 
-  // Calculate weekly stats
+  // Calculate 2-week utilization stats per person
   const getWeeklyStats = (personId: string) => {
     const person = config.team.find((p) => p.id === personId);
     if (!person) return { workDays: 0, busyDays: 0, idleDays: 0, utilization: 0 };
@@ -51,9 +51,7 @@ export function Resources() {
       if (isWorkDay(day, personId, config)) {
         workDays++;
         const dayAllocations = getPersonDayAllocation(personId, day);
-        if (dayAllocations.length > 0) {
-          busyDays++;
-        }
+        if (dayAllocations.length > 0) busyDays++;
       }
     });
 
@@ -63,20 +61,12 @@ export function Resources() {
     return { workDays, busyDays, idleDays, utilization };
   };
 
-  // Handle adding day off
   const handleAddDayOff = (personId: string, date: string) => {
-    dispatch({
-      type: 'ADD_DAY_OFF',
-      payload: { personId, date },
-    });
+    dispatch({ type: 'ADD_DAY_OFF', payload: { personId, date } });
   };
 
-  // Handle removing day off
   const handleRemoveDayOff = (personId: string, date: string) => {
-    dispatch({
-      type: 'REMOVE_DAY_OFF',
-      payload: { personId, date },
-    });
+    dispatch({ type: 'REMOVE_DAY_OFF', payload: { personId, date } });
   };
 
   return (
@@ -120,7 +110,9 @@ export function Resources() {
                   </div>
                   <div>
                     <h3 className="font-semibold text-bright">{person.name}</h3>
-                    <p className="text-sm text-subtle capitalize">{person.role}</p>
+                    <p className="text-sm text-subtle">
+                      {person.workDays.length}d/wk
+                    </p>
                   </div>
                 </div>
                 {isOverloaded && (
@@ -129,7 +121,7 @@ export function Resources() {
                     <span className="text-xs font-medium">Overloaded</span>
                   </div>
                 )}
-                {isIdle && (
+                {!isOverloaded && isIdle && (
                   <div className="flex items-center gap-1 text-warning">
                     <AlertTriangle size={16} />
                     <span className="text-xs font-medium">Underutilized</span>
@@ -156,11 +148,7 @@ export function Resources() {
                 <div className="h-2 bg-elevated rounded-full overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all duration-500 ${
-                      isOverloaded
-                        ? 'bg-danger'
-                        : isIdle
-                        ? 'bg-warning'
-                        : 'bg-safe'
+                      isOverloaded ? 'bg-danger' : isIdle ? 'bg-warning' : 'bg-safe'
                     }`}
                     style={{ width: `${stats.utilization}%` }}
                   />
@@ -305,7 +293,7 @@ export function Resources() {
                     ) : (
                       <div className="space-y-1">
                         {dayAllocations.map((alloc, j) => {
-                          const video = videos.find((v) => v.id === alloc.videoId);
+                          const project = projects.find((p) => p.id === alloc.projectId);
                           return (
                             <div
                               key={j}
@@ -314,9 +302,9 @@ export function Resources() {
                                 backgroundColor: `${person.color}30`,
                                 color: person.color,
                               }}
-                              title={`${video?.title}: ${alloc.phase}`}
+                              title={`${project?.title}: ${alloc.phase}`}
                             >
-                              V{video?.number}: {alloc.phase.slice(0, 3)}
+                              P{project?.number}: {alloc.phase.slice(0, 3)}
                             </div>
                           );
                         })}
@@ -376,19 +364,19 @@ export function Resources() {
         </h2>
         <ul className="space-y-2 text-sm text-text">
           <li>
-            • <strong>Saturday shoots</strong>: Plan to batch 2-3 videos per session
+            • <strong>Batch shoots</strong>: Plan to batch 2-3 projects per shoot session
           </li>
           <li>
-            • <strong>Editor pipelining</strong>: Start storyboard while previous
-            video is in editing
+            • <strong>Phase pipelining</strong>: Start storyboard while a previous
+            project is in editing
           </li>
           <li>
-            • <strong>Buffer building</strong>: Aim for 2 videos ready before
-            considering faster cadence
+            • <strong>Buffer building</strong>: Aim for 2 projects ready before
+            considering a faster cadence
           </li>
           <li>
-            • <strong>Analysis sessions</strong>: Schedule bi-weekly review blocks
-            with your editor
+            • <strong>Review sessions</strong>: Schedule bi-weekly review blocks
+            with your team
           </li>
         </ul>
       </div>

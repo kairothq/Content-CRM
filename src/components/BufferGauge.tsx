@@ -18,7 +18,7 @@ export function BufferGauge({ status }: BufferGaugeProps) {
   } = status;
 
   // Calculate gauge percentage (0-100)
-  // Based on videos ready + days until deadline
+  // Based on projects ready + days until deadline
   const maxBuffer = 3; // Ideal buffer
   const bufferScore = Math.min(videosReady / maxBuffer, 1);
   const timeScore = Math.min(daysUntilDeadline / 7, 1);
@@ -129,7 +129,7 @@ export function BufferGauge({ status }: BufferGaugeProps) {
         <div className="flex-1 grid grid-cols-2 gap-4">
           <div className="bg-void/50 rounded-xl p-4">
             <p className="text-xs text-subtle uppercase tracking-wider mb-1">
-              Videos Ready
+              Projects Ready
             </p>
             <p className="text-3xl font-bold text-bright font-mono">
               {videosReady}
@@ -188,9 +188,9 @@ export function BufferGauge({ status }: BufferGaugeProps) {
             </p>
             <p className="text-bright">
               {videosReady >= 1 ? (
-                <span className="text-safe">1 video ready</span>
+                <span className="text-safe">1 project ready</span>
               ) : (
-                <span className="text-danger">Need 1 video ready</span>
+                <span className="text-danger">Need 1 project ready</span>
               )}
             </p>
           </div>

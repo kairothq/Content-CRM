@@ -18,39 +18,22 @@ import {
   ChevronLeft,
   ChevronRight,
   Calendar as CalendarIcon,
-  FileText,
-  Lightbulb,
-  Video as VideoIcon,
-  Scissors,
-  Sparkles,
-  CheckCircle,
 } from 'lucide-react';
 import { useApp } from '../lib/store';
-import type { Person, Video } from '../lib/types';
+import type { Person } from '../lib/types';
 
-const phaseIcons: Record<string, React.ReactNode> = {
-  script: <FileText size={12} />,
-  storyboard: <Lightbulb size={12} />,
-  shoot: <VideoIcon size={12} />,
-  edit: <Scissors size={12} />,
-  polish: <Sparkles size={12} />,
-  review: <CheckCircle size={12} />,
-};
-
-const phaseColors: Record<string, string> = {
-  script: '#e8ff47',
-  storyboard: '#70a1ff',
-  shoot: '#ff4757',
-  edit: '#ffa502',
-  polish: '#2ed573',
-  review: '#ff6b9d',
-};
+// Index-based color palette for phases (matches scheduler's PHASE_COLORS)
+const PHASE_COLORS = [
+  '#8b5cf6', '#3b82f6', '#ef4444', '#f59e0b', '#22c55e',
+  '#ec4899', '#14b8a6', '#f97316', '#6366f1', '#84cc16',
+];
 
 interface DayTask {
-  videoId: string;
-  videoTitle: string;
-  videoNumber: number;
-  phase: string;
+  projectId: string;
+  projectTitle: string;
+  projectNumber: number;
+  phaseName: string;
+  phaseIndex: number;
   person: Person;
   isStart: boolean;
   isEnd: boolean;
@@ -58,7 +41,7 @@ interface DayTask {
 
 export function Calendar() {
   const { state, dispatch } = useApp();
-  const { videos, config } = state;
+  const { projects, config } = state;
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [draggedTask, setDraggedTask] = useState<DayTask | null>(null);
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
@@ -69,63 +52,56 @@ export function Calendar() {
     const monthEnd = endOfMonth(currentMonth);
     const startDay = getDay(monthStart);
 
-    // Get days of current month
     const daysInMonth = eachDayOfInterval({ start: monthStart, end: monthEnd });
-
-    // Add padding days from previous month
     const paddingBefore = Array(startDay).fill(null);
-
-    // Add padding days after to complete the last week
     const totalDays = paddingBefore.length + daysInMonth.length;
     const paddingAfter = Array((7 - (totalDays % 7)) % 7).fill(null);
 
     return [...paddingBefore, ...daysInMonth, ...paddingAfter];
   }, [currentMonth]);
 
-  // Get tasks for each day
+  // Get tasks for each day — iterates project.phases array dynamically
   const getTasksForDay = (date: Date): DayTask[] => {
     const tasks: DayTask[] = [];
     const dateStr = format(date, 'yyyy-MM-dd');
 
-    for (const video of videos) {
-      if (video.status === 'published') continue;
+    for (const project of projects) {
+      if (project.status === 'published') continue;
 
-      const phases = ['script', 'storyboard', 'shoot', 'edit', 'polish', 'review'] as const;
-
-      for (const phaseName of phases) {
-        const phase = video.phases[phaseName];
-        if (!phase.startDate || !phase.endDate) continue;
+      project.phases.forEach((phase, phaseIndex) => {
+        if (!phase.startDate || !phase.endDate) return;
 
         const startDate = parseISO(phase.startDate);
         const endDate = parseISO(phase.endDate);
 
-        // Check if this date falls within the phase
         if (date >= startDate && date <= endDate) {
-          const person = config.team.find(p => p.role === phase.assignee);
+          const person = config.team.find((p) => p.id === phase.assigneeId);
           if (person) {
             tasks.push({
-              videoId: video.id,
-              videoTitle: video.title,
-              videoNumber: video.number,
-              phase: phaseName,
+              projectId: project.id,
+              projectTitle: project.title,
+              projectNumber: project.number,
+              phaseName: phase.name,
+              phaseIndex,
               person,
               isStart: isSameDay(date, startDate),
               isEnd: isSameDay(date, endDate),
             });
           }
         }
-      }
+      });
 
-      // Check for publish date
-      if (video.publishDate && dateStr === video.publishDate) {
-        const creator = config.team.find(p => p.role === 'creator');
-        if (creator) {
+      // Publish date marker
+      if (project.publishDate && dateStr === project.publishDate) {
+        const firstPerson = config.team[0];
+        if (firstPerson) {
           tasks.push({
-            videoId: video.id,
-            videoTitle: video.title,
-            videoNumber: video.number,
-            phase: 'publish',
-            person: creator,
+            projectId: project.id,
+            projectTitle: project.title,
+            projectNumber: project.number,
+            phaseName: 'publish',
+            phaseIndex: -1,
+            person: firstPerson,
             isStart: true,
             isEnd: true,
           });
@@ -146,9 +122,9 @@ export function Calendar() {
     return grouped;
   };
 
-  // Drag handlers for task cards
+  // Drag handlers
   const handleDragStart = (e: React.DragEvent, task: DayTask) => {
-    if (task.phase === 'publish') return; // Don't allow dragging publish events
+    if (task.phaseName === 'publish') return;
     setDraggedTask(task);
     e.dataTransfer.effectAllowed = 'move';
   };
@@ -168,49 +144,36 @@ export function Calendar() {
     e.preventDefault();
     setDragOverDate(null);
 
-    if (!draggedTask) {
-      return;
-    }
-
-    // Check if this is a valid phase (not publish)
-    const phase = draggedTask.phase;
-    if (phase === 'publish') {
+    if (!draggedTask || draggedTask.phaseName === 'publish') {
       setDraggedTask(null);
       return;
     }
 
-    const validPhases = ['script', 'storyboard', 'shoot', 'edit', 'polish', 'review'] as const;
-    if (!validPhases.includes(phase as typeof validPhases[number])) {
+    const project = projects.find((p) => p.id === draggedTask.projectId);
+    if (!project) {
       setDraggedTask(null);
       return;
     }
 
-    const phaseName = phase as keyof Video['phases'];
-    const video = videos.find((v) => v.id === draggedTask.videoId);
-    if (!video) {
+    const phaseData = project.phases.find((ph) => ph.name === draggedTask.phaseName);
+    if (!phaseData?.startDate) {
       setDraggedTask(null);
       return;
     }
 
-    const phaseData = video.phases[phaseName];
-    const oldStart = phaseData.startDate ? parseISO(phaseData.startDate) : null;
+    const oldStart = parseISO(phaseData.startDate);
     const newStart = date;
-
-    if (!oldStart) {
-      setDraggedTask(null);
-      return;
-    }
-
-    // Calculate new end date based on duration
-    const daysDiff = differenceInDays(parseISO(phaseData.endDate || phaseData.startDate!), oldStart);
+    const daysDiff = differenceInDays(
+      parseISO(phaseData.endDate || phaseData.startDate),
+      oldStart
+    );
     const newEnd = addDays(newStart, daysDiff);
 
-    // Dispatch update to move this phase
     dispatch({
       type: 'UPDATE_PHASE',
       payload: {
-        videoId: draggedTask.videoId,
-        phaseName,
+        projectId: draggedTask.projectId,
+        phaseName: draggedTask.phaseName,
         updates: {
           startDate: format(newStart, 'yyyy-MM-dd'),
           endDate: format(newEnd, 'yyyy-MM-dd'),
@@ -225,6 +188,15 @@ export function Calendar() {
   const prevMonth = () => setCurrentMonth(subMonths(currentMonth, 1));
   const nextMonth = () => setCurrentMonth(addMonths(currentMonth, 1));
   const goToToday = () => setCurrentMonth(new Date());
+
+  // Derive unique phase names from all projects for the legend
+  const allPhaseNames = useMemo(() => {
+    const names = new Set<string>();
+    for (const project of projects) {
+      project.phases.forEach((ph) => names.add(ph.name));
+    }
+    return Array.from(names);
+  }, [projects]);
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -263,12 +235,15 @@ export function Calendar() {
 
       {/* Legend */}
       <div className="flex flex-wrap gap-4 text-xs">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-4 flex-wrap">
           <span className="text-subtle">Phases:</span>
-          {Object.entries(phaseColors).map(([phase, color]) => (
-            <div key={phase} className="flex items-center gap-1">
-              <span style={{ color }}>{phaseIcons[phase]}</span>
-              <span className="text-text capitalize">{phase}</span>
+          {allPhaseNames.map((name, idx) => (
+            <div key={name} className="flex items-center gap-1">
+              <div
+                className="w-2 h-2 rounded-sm"
+                style={{ backgroundColor: PHASE_COLORS[idx % PHASE_COLORS.length] }}
+              />
+              <span className="text-text">{name}</span>
             </div>
           ))}
         </div>
@@ -317,9 +292,7 @@ export function Calendar() {
             const isCurrentMonth = isSameMonth(day, currentMonth);
             const isTodayDate = isToday(day);
             const dateStr = format(day, 'yyyy-MM-dd');
-            const isDayOff = config.daysOff.some(
-              (d) => d.date === dateStr
-            );
+            const isDayOff = config.daysOff.some((d) => d.date === dateStr);
             const isDropTarget = dragOverDate === dateStr;
 
             return (
@@ -354,35 +327,42 @@ export function Calendar() {
                   )}
                 </div>
 
-                {/* Tasks - scrollable container showing all tasks */}
+                {/* Tasks */}
                 <div className="space-y-0.5 max-h-[90px] overflow-y-auto scrollbar-thin">
                   {Array.from(tasksByPerson.entries()).map(([personId, personTasks]) => {
                     const person = config.team.find((p) => p.id === personId);
                     return (
                       <div key={personId} className="space-y-0.5">
                         {personTasks.map((task, i) => {
-                          const canDrag = task.phase !== 'publish';
-                          const isDragging = draggedTask?.videoId === task.videoId && draggedTask?.phase === task.phase;
+                          const canDrag = task.phaseName !== 'publish';
+                          const isDragging =
+                            draggedTask?.projectId === task.projectId &&
+                            draggedTask?.phaseName === task.phaseName;
+                          const phaseColor =
+                            task.phaseIndex >= 0
+                              ? PHASE_COLORS[task.phaseIndex % PHASE_COLORS.length]
+                              : '#10b981';
 
                           return (
                             <div
-                              key={`${task.videoId}-${task.phase}-${i}`}
+                              key={`${task.projectId}-${task.phaseName}-${i}`}
                               draggable={canDrag}
                               onDragStart={(e) => handleDragStart(e, task)}
                               className={`flex items-center gap-1 px-1 py-0.5 rounded text-[10px] truncate transition-all ${
                                 canDrag ? 'cursor-grab hover:ring-1 hover:ring-white/30' : ''
                               } ${isDragging ? 'opacity-50 scale-95' : ''}`}
                               style={{
-                                backgroundColor: `${phaseColors[task.phase] || '#888'}20`,
+                                backgroundColor: `${phaseColor}20`,
                                 borderLeft: `2px solid ${person?.color || '#888'}`,
                               }}
-                              title={`${task.videoTitle}: ${task.phase}${canDrag ? ' (drag to move)' : ''}`}
+                              title={`${task.projectTitle}: ${task.phaseName}${canDrag ? ' (drag to move)' : ''}`}
                             >
-                              <span style={{ color: phaseColors[task.phase] }}>
-                                {phaseIcons[task.phase]}
-                              </span>
+                              <span
+                                className="w-1.5 h-1.5 rounded-full flex-shrink-0"
+                                style={{ backgroundColor: phaseColor }}
+                              />
                               <span className="text-text truncate">
-                                V{task.videoNumber}
+                                P{task.projectNumber}
                               </span>
                             </div>
                           );
@@ -420,19 +400,27 @@ export function Calendar() {
                   <p className="text-subtle text-sm">No tasks scheduled</p>
                 ) : (
                   <ul className="space-y-2">
-                    {todayTasks.map((task, i) => (
-                      <li
-                        key={`${task.videoId}-${task.phase}-${i}`}
-                        className="flex items-center gap-2 text-sm"
-                      >
-                        <span style={{ color: phaseColors[task.phase] }}>
-                          {phaseIcons[task.phase]}
-                        </span>
-                        <span className="text-text">
-                          {task.videoTitle}: <span className="capitalize">{task.phase}</span>
-                        </span>
-                      </li>
-                    ))}
+                    {todayTasks.map((task, i) => {
+                      const phaseColor =
+                        task.phaseIndex >= 0
+                          ? PHASE_COLORS[task.phaseIndex % PHASE_COLORS.length]
+                          : '#10b981';
+                      return (
+                        <li
+                          key={`${task.projectId}-${task.phaseName}-${i}`}
+                          className="flex items-center gap-2 text-sm"
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full flex-shrink-0"
+                            style={{ backgroundColor: phaseColor }}
+                          />
+                          <span className="text-text">
+                            {task.projectTitle}:{' '}
+                            <span className="capitalize">{task.phaseName}</span>
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>

@@ -36,9 +36,7 @@ function AppContent() {
     <div className="flex min-h-screen bg-void">
       <Sidebar />
       <main className="flex-1 ml-64 p-8 grid-pattern noise">
-        <div className="relative z-10">
-          {renderView()}
-        </div>
+        <div className="relative z-10">{renderView()}</div>
       </main>
     </div>
   );
