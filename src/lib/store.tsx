@@ -1,19 +1,19 @@
 import React, { createContext, useContext, useReducer, useEffect, useRef, type ReactNode } from 'react';
 import type {
   AppState,
-  Video,
-  VideoPhase,
+  Project,
+  ProjectPhase,
   ViewMode,
   ScheduleConfig,
   WhatIfScenario,
   DayOff,
   Person,
-  VideoType,
+  WorkflowTemplate,
 } from './types';
 import {
-  DEFAULT_CONSTRAINTS,
-  createVideo,
-  scheduleAllVideos,
+  DEFAULT_VIDEO_TEMPLATE,
+  createProject,
+  scheduleAllProjects,
 } from './scheduler';
 import {
   isSupabaseConfigured,
@@ -22,7 +22,6 @@ import {
   loadFromSupabase,
   syncToSupabase,
   testConnection,
-  deleteVideo as _deleteVideoFromSupabase, // Reserved for future use
 } from './supabase';
 
 // Extended state with Supabase status
@@ -35,64 +34,62 @@ interface ExtendedAppState extends AppState {
 
 // Initial team
 const initialTeam: Person[] = [
-  { id: 'creator-1', name: 'You', role: 'creator', color: '#e8ff47' },
-  { id: 'editor-1', name: 'Lucky', role: 'editor', color: '#70a1ff' },
+  { id: 'creator-1', name: 'You', color: '#e8ff47', workDays: [1, 2, 3, 4, 5, 6] },
+  { id: 'editor-1', name: 'Lucky', color: '#70a1ff', workDays: [1, 2, 3, 4, 5] },
 ];
 
-// Initial days off - Jan 14 off for creator
+// Set default assignees on the template
+const defaultTemplate: WorkflowTemplate = {
+  ...DEFAULT_VIDEO_TEMPLATE,
+  phases: DEFAULT_VIDEO_TEMPLATE.phases.map((p) => {
+    // Script, Shoot, Review -> creator; Storyboard, Edit, Polish -> editor
+    const creatorPhases = ['Script', 'Shoot', 'Review'];
+    return {
+      ...p,
+      defaultAssigneeId: creatorPhases.includes(p.name) ? 'creator-1' : 'editor-1',
+    };
+  }),
+};
+
+// Initial days off
 const initialDaysOff: DayOff[] = [
   { personId: 'creator-1', date: '2026-01-14', reason: 'Day off' },
 ];
 
-// Initial config - Today is Jan 8, 2026 (Thursday)
+// Initial config
 const initialConfig: ScheduleConfig = {
-  startDate: '2026-01-08', // Jan 8, 2026 - Video 1 script starts
-  constraints: DEFAULT_CONSTRAINTS,
+  startDate: '2026-01-08',
   team: initialTeam,
   daysOff: initialDaysOff,
+  templates: [defaultTemplate],
+  publishWindowDays: 7,
+  targetBufferVideos: 2,
 };
 
-// Create test videos - Video 1 & 2 need scripting before Saturday Jan 11
-const testVideos = [
-  createVideo(1, {
-    title: 'Video 1',
-    videoType: 'personal'
-  }),
-  createVideo(2, {
-    title: 'Video 2',
-    videoType: 'personal'
-  }),
-  createVideo(3, {
-    title: 'Video 3 (Client)',
-    videoType: 'client',
-    clientDeadline: '2026-01-30' // Must be done by Jan 30
-  }),
-  createVideo(4, {
-    title: 'Video 4',
-    videoType: 'personal'
-  }),
-  createVideo(5, {
-    title: 'Video 5 (Sponsored)',
-    videoType: 'personal',
-    isSponsored: true
-  }),
+// Create test projects using the default template
+const testProjects = [
+  createProject(1, defaultTemplate, initialTeam, { title: 'Project 1', projectType: 'personal' }),
+  createProject(2, defaultTemplate, initialTeam, { title: 'Project 2', projectType: 'personal' }),
+  createProject(3, defaultTemplate, initialTeam, { title: 'Project 3 (Client)', projectType: 'client', deadline: '2026-01-30' }),
+  createProject(4, defaultTemplate, initialTeam, { title: 'Project 4', projectType: 'personal' }),
+  createProject(5, defaultTemplate, initialTeam, { title: 'Project 5 (Sponsored)', projectType: 'personal', isSponsored: true }),
 ];
 
 // Schedule them
-const scheduledVideos = scheduleAllVideos(testVideos, initialConfig);
+const scheduledProjects = scheduleAllProjects(testProjects, initialConfig);
 
-// Set Video 0 as published baseline (published yesterday Jan 7)
-const video0: Video = {
-  ...createVideo(0, { title: 'Video 0 (Published)', videoType: 'personal', priority: 0 }),
+// Published baseline project
+const project0: Project = {
+  ...createProject(0, defaultTemplate, initialTeam, { title: 'Project 0 (Published)', projectType: 'personal', priority: 0 }),
   status: 'published',
   actualPublishDate: '2026-01-07',
 };
 
 const initialState: ExtendedAppState = {
   config: initialConfig,
-  videos: [video0, ...scheduledVideos],
+  projects: [project0, ...scheduledProjects],
   currentView: 'dashboard',
-  selectedVideoId: null,
+  selectedProjectId: null,
   scenarios: [],
   activeScenarioId: null,
   supabaseConnected: isSupabaseConfigured(),
@@ -104,25 +101,29 @@ const initialState: ExtendedAppState = {
 // Actions
 type Action =
   | { type: 'SET_VIEW'; payload: ViewMode }
-  | { type: 'SELECT_VIDEO'; payload: string | null }
-  | { type: 'UPDATE_VIDEO'; payload: Video }
-  | { type: 'UPDATE_VIDEO_STATUS'; payload: { id: string; status: Video['status'] } }
-  | { type: 'ADD_VIDEO'; payload: { isSponsored: boolean; videoType: VideoType; title?: string; clientDeadline?: string } }
-  | { type: 'REMOVE_VIDEO'; payload: string }
+  | { type: 'SELECT_PROJECT'; payload: string | null }
+  | { type: 'UPDATE_PROJECT'; payload: Project }
+  | { type: 'UPDATE_PROJECT_STATUS'; payload: { id: string; status: Project['status'] } }
+  | { type: 'ADD_PROJECT'; payload: { templateId?: string; isSponsored?: boolean; projectType?: string; title?: string; deadline?: string; phases?: ProjectPhase[] } }
+  | { type: 'REMOVE_PROJECT'; payload: string }
   | { type: 'UPDATE_CONFIG'; payload: Partial<ScheduleConfig> }
   | { type: 'ADD_DAY_OFF'; payload: DayOff }
   | { type: 'REMOVE_DAY_OFF'; payload: { personId: string; date: string } }
   | { type: 'ADD_TEAM_MEMBER'; payload: Person }
   | { type: 'REMOVE_TEAM_MEMBER'; payload: string }
+  | { type: 'UPDATE_TEAM_MEMBER'; payload: Person }
   | { type: 'RESCHEDULE_ALL' }
   | { type: 'ADD_SCENARIO'; payload: WhatIfScenario }
   | { type: 'REMOVE_SCENARIO'; payload: string }
   | { type: 'SET_ACTIVE_SCENARIO'; payload: string | null }
-  | { type: 'PUBLISH_VIDEO'; payload: { id: string; date: string } }
-  | { type: 'MOVE_VIDEO_STATUS'; payload: { videoId: string; newStatus: Video['status'] } }
-  | { type: 'TOGGLE_PAUSE_VIDEO'; payload: string }
-  | { type: 'SWAP_VIDEO_PRIORITY'; payload: { videoId1: string; videoId2: string } }
-  | { type: 'UPDATE_PHASE'; payload: { videoId: string; phaseName: keyof Video['phases']; updates: Partial<VideoPhase> } }
+  | { type: 'PUBLISH_PROJECT'; payload: { id: string; date: string } }
+  | { type: 'MOVE_PROJECT_STATUS'; payload: { projectId: string; newStatus: Project['status'] } }
+  | { type: 'TOGGLE_PAUSE_PROJECT'; payload: string }
+  | { type: 'SWAP_PROJECT_PRIORITY'; payload: { projectId1: string; projectId2: string } }
+  | { type: 'UPDATE_PHASE'; payload: { projectId: string; phaseName: string; updates: Partial<ProjectPhase> } }
+  | { type: 'ADD_TEMPLATE'; payload: WorkflowTemplate }
+  | { type: 'UPDATE_TEMPLATE'; payload: WorkflowTemplate }
+  | { type: 'REMOVE_TEMPLATE'; payload: string }
   // Supabase actions
   | { type: 'SUPABASE_CONNECT'; payload: { url: string; anonKey: string } }
   | { type: 'SUPABASE_DISCONNECT' }
@@ -131,75 +132,72 @@ type Action =
   | { type: 'SUPABASE_SYNCED' }
   | { type: 'LOAD_FROM_SUPABASE'; payload: Partial<AppState> };
 
+function reschedule(projects: Project[], config: ScheduleConfig): Project[] {
+  const published = projects.filter((p) => p.status === 'published');
+  const unpublished = projects.filter((p) => p.status !== 'published');
+  return [...published, ...scheduleAllProjects(unpublished, config)];
+}
+
 function reducer(state: ExtendedAppState, action: Action): ExtendedAppState {
   switch (action.type) {
     case 'SET_VIEW':
       return { ...state, currentView: action.payload };
 
-    case 'SELECT_VIDEO':
-      return { ...state, selectedVideoId: action.payload };
+    case 'SELECT_PROJECT':
+      return { ...state, selectedProjectId: action.payload };
 
-    case 'UPDATE_VIDEO': {
-      const videos = state.videos.map((v) =>
-        v.id === action.payload.id ? action.payload : v
+    case 'UPDATE_PROJECT': {
+      const projects = state.projects.map((p) =>
+        p.id === action.payload.id ? action.payload : p
       );
-      return { ...state, videos };
+      return { ...state, projects };
     }
 
-    case 'UPDATE_VIDEO_STATUS': {
-      const videos = state.videos.map((v) =>
-        v.id === action.payload.id ? { ...v, status: action.payload.status } : v
+    case 'UPDATE_PROJECT_STATUS': {
+      const projects = state.projects.map((p) =>
+        p.id === action.payload.id ? { ...p, status: action.payload.status } : p
       );
-      return { ...state, videos };
+      return { ...state, projects };
     }
 
-    case 'ADD_VIDEO': {
-      const maxNumber = Math.max(...state.videos.map((v) => v.number));
-      const newVideo = createVideo(maxNumber + 1, {
+    case 'ADD_PROJECT': {
+      const template = state.config.templates.find((t) => t.id === action.payload.templateId) || state.config.templates[0];
+      if (!template) return state;
+
+      const maxNumber = state.projects.length > 0 ? Math.max(...state.projects.map((p) => p.number)) : 0;
+      const newProject = createProject(maxNumber + 1, template, state.config.team, {
         isSponsored: action.payload.isSponsored,
-        videoType: action.payload.videoType,
+        projectType: action.payload.projectType,
         title: action.payload.title,
-        clientDeadline: action.payload.clientDeadline,
+        deadline: action.payload.deadline,
       });
-      const allVideos = [...state.videos, newVideo];
 
-      // Reschedule non-published videos
-      const publishedVideos = allVideos.filter((v) => v.status === 'published');
-      const unpublishedVideos = allVideos.filter((v) => v.status !== 'published');
-      const rescheduled = scheduleAllVideos(unpublishedVideos, state.config);
+      // If custom phases provided, override
+      if (action.payload.phases) {
+        newProject.phases = action.payload.phases;
+      }
 
-      return { ...state, videos: [...publishedVideos, ...rescheduled] };
+      const allProjects = [...state.projects, newProject];
+      return { ...state, projects: reschedule(allProjects, state.config) };
     }
 
-    case 'REMOVE_VIDEO': {
-      const videos = state.videos.filter((v) => v.id !== action.payload);
-      return { ...state, videos };
+    case 'REMOVE_PROJECT': {
+      const projects = state.projects.filter((p) => p.id !== action.payload);
+      return { ...state, projects };
     }
 
     case 'UPDATE_CONFIG': {
       const config = { ...state.config, ...action.payload };
-
-      // Reschedule if constraints changed
-      if (action.payload.constraints || action.payload.daysOff) {
-        const publishedVideos = state.videos.filter((v) => v.status === 'published');
-        const unpublishedVideos = state.videos.filter((v) => v.status !== 'published');
-        const rescheduled = scheduleAllVideos(unpublishedVideos, config);
-        return { ...state, config, videos: [...publishedVideos, ...rescheduled] };
+      if (action.payload.daysOff || action.payload.team || action.payload.templates) {
+        return { ...state, config, projects: reschedule(state.projects, config) };
       }
-
       return { ...state, config };
     }
 
     case 'ADD_DAY_OFF': {
       const daysOff = [...state.config.daysOff, action.payload];
       const config = { ...state.config, daysOff };
-
-      // Reschedule
-      const publishedVideos = state.videos.filter((v) => v.status === 'published');
-      const unpublishedVideos = state.videos.filter((v) => v.status !== 'published');
-      const rescheduled = scheduleAllVideos(unpublishedVideos, config);
-
-      return { ...state, config, videos: [...publishedVideos, ...rescheduled] };
+      return { ...state, config, projects: reschedule(state.projects, config) };
     }
 
     case 'REMOVE_DAY_OFF': {
@@ -207,13 +205,7 @@ function reducer(state: ExtendedAppState, action: Action): ExtendedAppState {
         (d) => !(d.personId === action.payload.personId && d.date === action.payload.date)
       );
       const config = { ...state.config, daysOff };
-
-      // Reschedule
-      const publishedVideos = state.videos.filter((v) => v.status === 'published');
-      const unpublishedVideos = state.videos.filter((v) => v.status !== 'published');
-      const rescheduled = scheduleAllVideos(unpublishedVideos, config);
-
-      return { ...state, config, videos: [...publishedVideos, ...rescheduled] };
+      return { ...state, config, projects: reschedule(state.projects, config) };
     }
 
     case 'ADD_TEAM_MEMBER': {
@@ -227,12 +219,16 @@ function reducer(state: ExtendedAppState, action: Action): ExtendedAppState {
       return { ...state, config: { ...state.config, team, daysOff } };
     }
 
-    case 'RESCHEDULE_ALL': {
-      const publishedVideos = state.videos.filter((v) => v.status === 'published');
-      const unpublishedVideos = state.videos.filter((v) => v.status !== 'published');
-      const rescheduled = scheduleAllVideos(unpublishedVideos, state.config);
-      return { ...state, videos: [...publishedVideos, ...rescheduled] };
+    case 'UPDATE_TEAM_MEMBER': {
+      const team = state.config.team.map((p) =>
+        p.id === action.payload.id ? action.payload : p
+      );
+      const config = { ...state.config, team };
+      return { ...state, config, projects: reschedule(state.projects, config) };
     }
+
+    case 'RESCHEDULE_ALL':
+      return { ...state, projects: reschedule(state.projects, state.config) };
 
     case 'ADD_SCENARIO':
       return { ...state, scenarios: [...state.scenarios, action.payload] };
@@ -241,105 +237,85 @@ function reducer(state: ExtendedAppState, action: Action): ExtendedAppState {
       return {
         ...state,
         scenarios: state.scenarios.filter((s) => s.id !== action.payload),
-        activeScenarioId:
-          state.activeScenarioId === action.payload ? null : state.activeScenarioId,
+        activeScenarioId: state.activeScenarioId === action.payload ? null : state.activeScenarioId,
       };
 
     case 'SET_ACTIVE_SCENARIO':
       return { ...state, activeScenarioId: action.payload };
 
-    case 'PUBLISH_VIDEO': {
-      const videos = state.videos.map((v) =>
-        v.id === action.payload.id
-          ? { ...v, status: 'published' as const, actualPublishDate: action.payload.date }
-          : v
+    case 'PUBLISH_PROJECT': {
+      const projects = state.projects.map((p) =>
+        p.id === action.payload.id
+          ? { ...p, status: 'published' as const, actualPublishDate: action.payload.date }
+          : p
       );
-
-      // Reschedule remaining
-      const publishedVideos = videos.filter((v) => v.status === 'published');
-      const unpublishedVideos = videos.filter((v) => v.status !== 'published');
-      const rescheduled = scheduleAllVideos(unpublishedVideos, state.config);
-
-      return { ...state, videos: [...publishedVideos, ...rescheduled] };
+      return { ...state, projects: reschedule(projects, state.config) };
     }
 
-    case 'MOVE_VIDEO_STATUS': {
-      const videos = state.videos.map((v) =>
-        v.id === action.payload.videoId
-          ? { ...v, status: action.payload.newStatus }
-          : v
+    case 'MOVE_PROJECT_STATUS': {
+      const projects = state.projects.map((p) =>
+        p.id === action.payload.projectId ? { ...p, status: action.payload.newStatus } : p
       );
-      return { ...state, videos };
+      return { ...state, projects };
     }
 
-    case 'TOGGLE_PAUSE_VIDEO': {
-      const videos = state.videos.map((v) =>
-        v.id === action.payload ? { ...v, isPaused: !v.isPaused } : v
+    case 'TOGGLE_PAUSE_PROJECT': {
+      const projects = state.projects.map((p) =>
+        p.id === action.payload ? { ...p, isPaused: !p.isPaused } : p
       );
-
-      // Reschedule non-published, non-paused videos
-      const publishedVideos = videos.filter((v) => v.status === 'published');
-      const pausedVideos = videos.filter((v) => v.isPaused && v.status !== 'published');
-      const activeVideos = videos.filter((v) => !v.isPaused && v.status !== 'published');
-      const rescheduled = scheduleAllVideos(activeVideos, state.config);
-
-      return { ...state, videos: [...publishedVideos, ...pausedVideos, ...rescheduled] };
+      return { ...state, projects: reschedule(projects, state.config) };
     }
 
-    case 'SWAP_VIDEO_PRIORITY': {
-      const { videoId1, videoId2 } = action.payload;
-      const video1 = state.videos.find((v) => v.id === videoId1);
-      const video2 = state.videos.find((v) => v.id === videoId2);
+    case 'SWAP_PROJECT_PRIORITY': {
+      const { projectId1, projectId2 } = action.payload;
+      const p1 = state.projects.find((p) => p.id === projectId1);
+      const p2 = state.projects.find((p) => p.id === projectId2);
+      if (!p1 || !p2) return state;
 
-      if (!video1 || !video2) return state;
-
-      const priority1 = video1.priority;
-      const priority2 = video2.priority;
-
-      const videos = state.videos.map((v) => {
-        if (v.id === videoId1) return { ...v, priority: priority2 };
-        if (v.id === videoId2) return { ...v, priority: priority1 };
-        return v;
+      const projects = state.projects.map((p) => {
+        if (p.id === projectId1) return { ...p, priority: p2.priority };
+        if (p.id === projectId2) return { ...p, priority: p1.priority };
+        return p;
       });
-
-      // Reschedule with new priorities
-      const publishedVideos = videos.filter((v) => v.status === 'published');
-      const unpublishedVideos = videos.filter((v) => v.status !== 'published');
-      const rescheduled = scheduleAllVideos(unpublishedVideos, state.config);
-
-      return { ...state, videos: [...publishedVideos, ...rescheduled] };
+      return { ...state, projects: reschedule(projects, state.config) };
     }
 
     case 'UPDATE_PHASE': {
-      const { videoId, phaseName, updates } = action.payload;
-      const videos = state.videos.map((v) => {
-        if (v.id !== videoId) return v;
+      const { projectId, phaseName, updates } = action.payload;
+      const projects = state.projects.map((p) => {
+        if (p.id !== projectId) return p;
         return {
-          ...v,
-          phases: {
-            ...v.phases,
-            [phaseName]: {
-              ...v.phases[phaseName],
-              ...updates,
-              isManualOverride: true, // Mark as manually overridden
-            },
-          },
+          ...p,
+          phases: p.phases.map((ph) =>
+            ph.name === phaseName
+              ? { ...ph, ...updates, isManualOverride: true }
+              : ph
+          ),
         };
       });
+      return { ...state, projects: reschedule(projects, state.config) };
+    }
 
-      // Reschedule (manual overrides will be preserved)
-      const publishedVideos = videos.filter((v) => v.status === 'published');
-      const unpublishedVideos = videos.filter((v) => v.status !== 'published');
-      const rescheduled = scheduleAllVideos(unpublishedVideos, state.config);
+    case 'ADD_TEMPLATE': {
+      const templates = [...state.config.templates, action.payload];
+      return { ...state, config: { ...state.config, templates } };
+    }
 
-      return { ...state, videos: [...publishedVideos, ...rescheduled] };
+    case 'UPDATE_TEMPLATE': {
+      const templates = state.config.templates.map((t) =>
+        t.id === action.payload.id ? action.payload : t
+      );
+      return { ...state, config: { ...state.config, templates } };
+    }
+
+    case 'REMOVE_TEMPLATE': {
+      const templates = state.config.templates.filter((t) => t.id !== action.payload);
+      return { ...state, config: { ...state.config, templates } };
     }
 
     // Supabase actions
-    case 'SUPABASE_CONNECT': {
-      // Note: initSupabase is called in connectSupabase function before dispatch
+    case 'SUPABASE_CONNECT':
       return { ...state, supabaseConnected: true, supabaseError: null };
-    }
 
     case 'SUPABASE_DISCONNECT': {
       disconnectSupabase();
@@ -357,17 +333,9 @@ function reducer(state: ExtendedAppState, action: Action): ExtendedAppState {
 
     case 'LOAD_FROM_SUPABASE': {
       const loaded = action.payload;
-      const newConfig = loaded.config
-        ? { ...state.config, ...loaded.config }
-        : state.config;
-      const newVideos = loaded.videos || state.videos;
-
-      return {
-        ...state,
-        config: newConfig,
-        videos: newVideos,
-        supabaseLoading: false,
-      };
+      const newConfig = loaded.config ? { ...state.config, ...loaded.config } : state.config;
+      const newProjects = loaded.projects || state.projects;
+      return { ...state, config: newConfig, projects: newProjects, supabaseLoading: false };
     }
 
     default:
@@ -391,10 +359,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const lastSyncedStateRef = useRef<string>('');
   const isMountedRef = useRef(true);
 
-  // Auto-load from Supabase on mount if connected
+  // Auto-load from Supabase on mount
   useEffect(() => {
     isMountedRef.current = true;
-
     if (isSupabaseConfigured()) {
       dispatch({ type: 'SUPABASE_LOADING', payload: true });
       loadFromSupabase().then((result) => {
@@ -409,51 +376,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       });
     }
-
     return () => {
       isMountedRef.current = false;
-      if (syncTimeoutRef.current) {
-        clearTimeout(syncTimeoutRef.current);
-      }
+      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
     };
   }, []);
 
   // Auto-sync to Supabase on state changes (debounced)
   useEffect(() => {
     if (!state.supabaseConnected || state.supabaseLoading) return;
-
-    // Create a hash of relevant state to detect changes
-    const stateHash = JSON.stringify({
-      videos: state.videos,
-      config: state.config,
-    });
-
-    // Skip if state hasn't changed
+    const stateHash = JSON.stringify({ projects: state.projects, config: state.config });
     if (stateHash === lastSyncedStateRef.current) return;
-
-    // Debounce sync
-    if (syncTimeoutRef.current) {
-      clearTimeout(syncTimeoutRef.current);
-    }
+    if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
 
     syncTimeoutRef.current = setTimeout(() => {
       lastSyncedStateRef.current = stateHash;
       syncToSupabase(state).then((result) => {
         if (!isMountedRef.current) return;
-        if (result.error) {
-          console.error('Supabase sync error:', result.error);
-        } else {
-          dispatch({ type: 'SUPABASE_SYNCED' });
-        }
+        if (result.error) console.error('Supabase sync error:', result.error);
+        else dispatch({ type: 'SUPABASE_SYNCED' });
       });
-    }, 1000); // Wait 1 second after last change before syncing
-  }, [state.videos, state.config, state.supabaseConnected, state.supabaseLoading]);
+    }, 1000);
+  }, [state.projects, state.config, state.supabaseConnected, state.supabaseLoading]);
 
-  // Connect to Supabase
   const connectSupabase = async (url: string, anonKey: string): Promise<boolean> => {
     dispatch({ type: 'SUPABASE_LOADING', payload: true });
-
-    // Initialize client BEFORE updating state
     initSupabase(url, anonKey);
     dispatch({ type: 'SUPABASE_CONNECT', payload: { url, anonKey } });
 
@@ -464,25 +411,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return false;
     }
 
-    // Try to load existing data
     const loadResult = await loadFromSupabase();
-    console.log('Load from Supabase result:', loadResult);
-
     if (loadResult.error) {
-      console.error('Load error:', loadResult.error);
-      // Connection works but load failed - might be first time, sync current state
-      console.log('Syncing current state to Supabase...');
-      const syncResult = await syncToSupabase(state);
-      console.log('Sync result:', syncResult);
-      dispatch({ type: 'SUPABASE_LOADING', payload: false });
-    } else if (loadResult.data && Object.keys(loadResult.data).length > 0) {
-      console.log('Loading data from Supabase:', loadResult.data);
-      dispatch({ type: 'LOAD_FROM_SUPABASE', payload: loadResult.data });
-    } else {
-      // No data in Supabase - sync current state
-      console.log('No data in Supabase, syncing current state...');
       const syncResult = await syncToSupabase(state);
       console.log('Initial sync result:', syncResult);
+      dispatch({ type: 'SUPABASE_LOADING', payload: false });
+    } else if (loadResult.data && Object.keys(loadResult.data).length > 0) {
+      dispatch({ type: 'LOAD_FROM_SUPABASE', payload: loadResult.data });
+    } else {
+      await syncToSupabase(state);
       dispatch({ type: 'SUPABASE_LOADING', payload: false });
     }
 
@@ -490,21 +427,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return true;
   };
 
-  // Disconnect from Supabase
   const disconnectSupabaseConnection = () => {
     dispatch({ type: 'SUPABASE_DISCONNECT' });
   };
 
-  // Manual sync
   const syncNow = async () => {
     if (!state.supabaseConnected) return;
     dispatch({ type: 'SUPABASE_LOADING', payload: true });
     const result = await syncToSupabase(state);
-    if (result.error) {
-      dispatch({ type: 'SUPABASE_ERROR', payload: result.error });
-    } else {
-      dispatch({ type: 'SUPABASE_SYNCED' });
-    }
+    if (result.error) dispatch({ type: 'SUPABASE_ERROR', payload: result.error });
+    else dispatch({ type: 'SUPABASE_SYNCED' });
     dispatch({ type: 'SUPABASE_LOADING', payload: false });
   };
 
@@ -515,19 +447,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 }
 
-// Hook
+// Hooks
 export function useApp() {
   const context = useContext(AppContext);
-  if (!context) {
-    throw new Error('useApp must be used within AppProvider');
-  }
+  if (!context) throw new Error('useApp must be used within AppProvider');
   return context;
 }
 
-// Convenience hooks
-export function useVideos() {
+export function useProjects() {
   const { state } = useApp();
-  return state.videos;
+  return state.projects;
 }
 
 export function useConfig() {

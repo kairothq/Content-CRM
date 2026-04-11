@@ -1,193 +1,202 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import type { Video, ScheduleConfig, Person, DayOff, AppState } from './types';
+import type { Project, ScheduleConfig, Person, DayOff, AppState, WorkflowTemplate } from './types';
 
 // Supabase connection state
 let supabaseClient: SupabaseClient | null = null;
 
-// Storage keys
 const STORAGE_KEY_URL = 'supabase_url';
 const STORAGE_KEY_ANON_KEY = 'supabase_anon_key';
 
-// Check if Supabase is configured
 export function isSupabaseConfigured(): boolean {
   const url = localStorage.getItem(STORAGE_KEY_URL);
   const anonKey = localStorage.getItem(STORAGE_KEY_ANON_KEY);
   return !!(url && anonKey);
 }
 
-// Get stored credentials
 export function getStoredCredentials(): { url: string; anonKey: string } | null {
   const url = localStorage.getItem(STORAGE_KEY_URL);
   const anonKey = localStorage.getItem(STORAGE_KEY_ANON_KEY);
-  if (url && anonKey) {
-    return { url, anonKey };
-  }
+  if (url && anonKey) return { url, anonKey };
   return null;
 }
 
-// Initialize Supabase client
 export function initSupabase(url: string, anonKey: string): SupabaseClient {
-  // Store credentials
   localStorage.setItem(STORAGE_KEY_URL, url);
   localStorage.setItem(STORAGE_KEY_ANON_KEY, anonKey);
-
-  // Create client
   supabaseClient = createClient(url, anonKey);
   return supabaseClient;
 }
 
-// Get current client (auto-initialize from stored credentials if needed)
 export function getSupabaseClient(): SupabaseClient | null {
   if (supabaseClient) return supabaseClient;
-
   const credentials = getStoredCredentials();
   if (credentials) {
     supabaseClient = createClient(credentials.url, credentials.anonKey);
     return supabaseClient;
   }
-
   return null;
 }
 
-// Disconnect Supabase
 export function disconnectSupabase(): void {
   localStorage.removeItem(STORAGE_KEY_URL);
   localStorage.removeItem(STORAGE_KEY_ANON_KEY);
   supabaseClient = null;
 }
 
-// Test connection
 export async function testConnection(): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
-  if (!client) {
-    return { success: false, error: 'Supabase not configured' };
-  }
+  if (!client) return { success: false, error: 'Supabase not configured' };
 
   try {
-    // Try to fetch from videos table (will fail if table doesn't exist, but connection works)
-    const { error } = await client.from('videos').select('id').limit(1);
+    // Try projects table first, fall back to videos for old schema
+    const { error } = await client.from('projects').select('id').limit(1);
 
     if (error && error.code === '42P01') {
-      // Table doesn't exist - that's okay, connection works
+      // projects table doesn't exist — try videos (old schema)
+      const { error: vErr } = await client.from('videos').select('id').limit(1);
+      if (vErr && vErr.code === '42P01') {
+        // Neither table exists — connection works, first time
+        return { success: true };
+      }
+      if (vErr && vErr.code !== 'PGRST116') {
+        return { success: false, error: vErr.message };
+      }
       return { success: true };
     }
 
     if (error && error.code !== 'PGRST116') {
-      // PGRST116 is "no rows" which is fine
-      console.error('Supabase test connection error:', error);
       return { success: false, error: error.message };
     }
 
-    console.log('Supabase connection test passed');
     return { success: true };
   } catch (err) {
-    console.error('Supabase test connection exception:', err);
     return { success: false, error: err instanceof Error ? err.message : 'Unknown error' };
   }
 }
 
-// ===== CRUD Operations =====
+// ===== Project CRUD =====
 
-// Convert Video to database format
-function videoToDb(video: Video) {
+function projectToDb(project: Project) {
   return {
-    id: video.id,
-    number: video.number,
-    title: video.title,
-    status: video.status,
-    video_type: video.videoType,
-    is_sponsored: video.isSponsored,
-    is_paused: video.isPaused,
-    priority: video.priority,
-    client_deadline: video.clientDeadline || null,
-    phases: video.phases,
-    publish_date: video.publishDate || null,
-    actual_publish_date: video.actualPublishDate || null,
-    notes: video.notes || null,
+    id: project.id,
+    number: project.number,
+    title: project.title,
+    status: project.status,
+    project_type: project.projectType,
+    is_sponsored: project.isSponsored,
+    is_paused: project.isPaused,
+    priority: project.priority,
+    deadline: project.deadline || null,
+    template_id: project.templateId || null,
+    phases: project.phases,
+    publish_date: project.publishDate || null,
+    actual_publish_date: project.actualPublishDate || null,
+    notes: project.notes || null,
   };
 }
 
-// Convert database format to Video
-function dbToVideo(row: Record<string, unknown>): Video {
+function dbToProject(row: Record<string, unknown>): Project {
   return {
     id: row.id as string,
     number: row.number as number,
     title: row.title as string,
-    status: row.status as Video['status'],
-    videoType: row.video_type as Video['videoType'],
+    status: row.status as Project['status'],
+    projectType: (row.project_type || row.video_type || 'personal') as string,
     isSponsored: row.is_sponsored as boolean,
     isPaused: row.is_paused as boolean,
     priority: row.priority as number,
-    clientDeadline: row.client_deadline as string | undefined,
-    phases: row.phases as Video['phases'],
+    deadline: (row.deadline || row.client_deadline) as string | undefined,
+    templateId: row.template_id as string | undefined,
+    phases: row.phases as Project['phases'],
     publishDate: row.publish_date as string | undefined,
     actualPublishDate: row.actual_publish_date as string | undefined,
     notes: row.notes as string | undefined,
   };
 }
 
-// Save all videos
-export async function saveVideos(videos: Video[]): Promise<{ success: boolean; error?: string }> {
+async function saveProjects(projects: Project[]): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
-  if (!client) {
-    console.error('saveVideos: Not connected');
-    return { success: false, error: 'Not connected' };
-  }
+  if (!client) return { success: false, error: 'Not connected' };
 
   try {
-    const dbVideos = videos.map(videoToDb);
-    console.log('Saving videos to Supabase:', dbVideos.length, 'videos');
-
-    // Upsert all videos
-    const { error, data } = await client
-      .from('videos')
-      .upsert(dbVideos, { onConflict: 'id' })
-      .select();
-
-    if (error) {
-      console.error('saveVideos error:', error);
-      throw error;
-    }
-    console.log('saveVideos success:', data?.length, 'rows affected');
+    const dbProjects = projects.map(projectToDb);
+    const { error } = await client.from('projects').upsert(dbProjects, { onConflict: 'id' }).select();
+    if (error) throw error;
     return { success: true };
   } catch (err) {
-    console.error('saveVideos exception:', err);
     return { success: false, error: err instanceof Error ? err.message : 'Unknown error' };
   }
 }
 
-// Load all videos
-export async function loadVideos(): Promise<{ data: Video[] | null; error?: string }> {
+async function loadProjects(): Promise<{ data: Project[] | null; error?: string }> {
   const client = getSupabaseClient();
   if (!client) return { data: null, error: 'Not connected' };
 
   try {
-    const { data, error } = await client
-      .from('videos')
-      .select('*')
-      .order('priority', { ascending: true });
-
+    const { data, error } = await client.from('projects').select('*').order('priority', { ascending: true });
     if (error) throw error;
-    return { data: data?.map(dbToVideo) || [] };
+    return { data: data?.map(dbToProject) || [] };
   } catch (err) {
     return { data: null, error: err instanceof Error ? err.message : 'Unknown error' };
   }
 }
 
-// Save config
-export async function saveConfig(config: ScheduleConfig): Promise<{ success: boolean; error?: string }> {
+// ===== Template CRUD =====
+
+async function saveTemplates(templates: WorkflowTemplate[]): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Not connected' };
 
   try {
-    const { error } = await client
-      .from('config')
-      .upsert({
-        id: 'default',
-        start_date: config.startDate,
-        constraints: config.constraints,
-      }, { onConflict: 'id' });
+    const dbTemplates = templates.map((t) => ({
+      id: t.id,
+      name: t.name,
+      phases: t.phases,
+    }));
+    const { error } = await client.from('templates').upsert(dbTemplates, { onConflict: 'id' }).select();
+    if (error) {
+      // Table might not exist yet
+      if (error.code === '42P01') {
+        console.log('Templates table does not exist yet, skipping save');
+        return { success: true };
+      }
+      throw error;
+    }
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : 'Unknown error' };
+  }
+}
 
+async function loadTemplates(): Promise<{ data: WorkflowTemplate[] | null; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { data: null, error: 'Not connected' };
+
+  try {
+    const { data, error } = await client.from('templates').select('*');
+    if (error) {
+      if (error.code === '42P01') return { data: [] };
+      throw error;
+    }
+    return { data: (data as WorkflowTemplate[]) || [] };
+  } catch (err) {
+    return { data: null, error: err instanceof Error ? err.message : 'Unknown error' };
+  }
+}
+
+// ===== Config CRUD =====
+
+async function saveConfig(config: ScheduleConfig): Promise<{ success: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, error: 'Not connected' };
+
+  try {
+    const { error } = await client.from('config').upsert({
+      id: 'default',
+      start_date: config.startDate,
+      publish_window_days: config.publishWindowDays,
+      target_buffer: config.targetBufferVideos,
+    }, { onConflict: 'id' });
     if (error) throw error;
     return { success: true };
   } catch (err) {
@@ -195,135 +204,99 @@ export async function saveConfig(config: ScheduleConfig): Promise<{ success: boo
   }
 }
 
-// Load config
-export async function loadConfig(): Promise<{ data: Partial<ScheduleConfig> | null; error?: string }> {
+async function loadConfig(): Promise<{ data: Partial<ScheduleConfig> | null; error?: string }> {
   const client = getSupabaseClient();
   if (!client) return { data: null, error: 'Not connected' };
 
   try {
-    const { data, error } = await client
-      .from('config')
-      .select('*')
-      .eq('id', 'default')
-      .maybeSingle(); // Use maybeSingle instead of single to avoid 406 when no rows
-
-    if (error) {
-      console.error('loadConfig error:', error);
-      throw error;
-    }
-    if (!data) {
-      console.log('loadConfig: no config found');
-      return { data: null };
-    }
-
-    console.log('loadConfig success');
+    const { data, error } = await client.from('config').select('*').eq('id', 'default').maybeSingle();
+    if (error) throw error;
+    if (!data) return { data: null };
     return {
       data: {
         startDate: data.start_date,
-        constraints: data.constraints,
+        publishWindowDays: data.publish_window_days ?? 7,
+        targetBufferVideos: data.target_buffer ?? 2,
       },
     };
   } catch (err) {
-    console.error('loadConfig exception:', err);
     return { data: null, error: err instanceof Error ? err.message : 'Unknown error' };
   }
 }
 
-// Save team members
-export async function saveTeam(team: Person[]): Promise<{ success: boolean; error?: string }> {
+// ===== Team CRUD =====
+
+async function saveTeam(team: Person[]): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Not connected' };
 
   try {
-    // Use upsert instead of delete+insert to avoid foreign key issues
     if (team.length > 0) {
-      const { error } = await client
-        .from('team')
-        .upsert(team.map((p) => ({
+      const { error } = await client.from('team').upsert(
+        team.map((p) => ({
           id: p.id,
           name: p.name,
-          role: p.role,
           color: p.color,
-        })), { onConflict: 'id' });
-
-      if (error) {
-        console.error('Error upserting team:', error);
-        throw error;
-      }
+          work_days: p.workDays,
+        })),
+        { onConflict: 'id' }
+      );
+      if (error) throw error;
     }
-
-    console.log('saveTeam success:', team.length, 'members');
     return { success: true };
   } catch (err) {
-    console.error('saveTeam exception:', err);
     return { success: false, error: err instanceof Error ? err.message : 'Unknown error' };
   }
 }
 
-// Load team
-export async function loadTeam(): Promise<{ data: Person[] | null; error?: string }> {
+async function loadTeam(): Promise<{ data: Person[] | null; error?: string }> {
   const client = getSupabaseClient();
   if (!client) return { data: null, error: 'Not connected' };
 
   try {
-    const { data, error } = await client
-      .from('team')
-      .select('*');
-
+    const { data, error } = await client.from('team').select('*');
     if (error) throw error;
-    return { data: data as Person[] || [] };
+    return {
+      data: data?.map((row: Record<string, unknown>) => ({
+        id: row.id as string,
+        name: row.name as string,
+        color: row.color as string,
+        workDays: (row.work_days as number[]) || [1, 2, 3, 4, 5],
+      })) || [],
+    };
   } catch (err) {
     return { data: null, error: err instanceof Error ? err.message : 'Unknown error' };
   }
 }
 
-// Save days off
-export async function saveDaysOff(daysOff: DayOff[]): Promise<{ success: boolean; error?: string }> {
+// ===== Days Off CRUD =====
+
+async function saveDaysOff(daysOff: DayOff[]): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Not connected' };
 
   try {
-    // First delete all existing days off (use gt instead of neq for serial id)
     const { error: deleteError } = await client.from('days_off').delete().gt('id', 0);
-    if (deleteError) {
-      console.error('Error deleting days_off:', deleteError);
-      // Continue anyway - might be empty table
-    }
+    if (deleteError) console.error('Error deleting days_off:', deleteError);
 
-    // Insert new days off
     if (daysOff.length > 0) {
-      const { error } = await client
-        .from('days_off')
-        .insert(daysOff.map((d) => ({
-          person_id: d.personId,
-          date: d.date,
-          reason: d.reason || null,
-        })));
-
-      if (error) {
-        console.error('Error inserting days_off:', error);
-        throw error;
-      }
+      const { error } = await client.from('days_off').insert(
+        daysOff.map((d) => ({ person_id: d.personId, date: d.date, reason: d.reason || null }))
+      );
+      if (error) throw error;
     }
-
-    console.log('saveDaysOff success:', daysOff.length, 'entries');
     return { success: true };
   } catch (err) {
-    console.error('saveDaysOff exception:', err);
     return { success: false, error: err instanceof Error ? err.message : 'Unknown error' };
   }
 }
 
-// Load days off
-export async function loadDaysOff(): Promise<{ data: DayOff[] | null; error?: string }> {
+async function loadDaysOff(): Promise<{ data: DayOff[] | null; error?: string }> {
   const client = getSupabaseClient();
   if (!client) return { data: null, error: 'Not connected' };
 
   try {
-    const { data, error } = await client
-      .from('days_off')
-      .select('*');
-
+    const { data, error } = await client.from('days_off').select('*');
     if (error) throw error;
     return {
       data: data?.map((d: { person_id: string; date: string; reason?: string }) => ({
@@ -339,47 +312,41 @@ export async function loadDaysOff(): Promise<{ data: DayOff[] | null; error?: st
 
 // ===== High-level sync functions =====
 
-// Load all data from Supabase
-export async function loadFromSupabase(): Promise<{
-  data: Partial<AppState> | null;
-  error?: string;
-}> {
-  if (!isSupabaseConfigured()) {
-    return { data: null, error: 'Supabase not configured' };
-  }
+export async function loadFromSupabase(): Promise<{ data: Partial<AppState> | null; error?: string }> {
+  if (!isSupabaseConfigured()) return { data: null, error: 'Supabase not configured' };
 
   try {
-    const [videosResult, configResult, teamResult, daysOffResult] = await Promise.all([
-      loadVideos(),
+    const [projectsResult, configResult, teamResult, daysOffResult, templatesResult] = await Promise.all([
+      loadProjects(),
       loadConfig(),
       loadTeam(),
       loadDaysOff(),
+      loadTemplates(),
     ]);
 
-    // Check for errors
-    if (videosResult.error) throw new Error(`Videos: ${videosResult.error}`);
+    if (projectsResult.error) throw new Error(`Projects: ${projectsResult.error}`);
     if (configResult.error) throw new Error(`Config: ${configResult.error}`);
     if (teamResult.error) throw new Error(`Team: ${teamResult.error}`);
     if (daysOffResult.error) throw new Error(`Days off: ${daysOffResult.error}`);
 
-    // If no data found, return null (first-time use)
-    if (!videosResult.data?.length && !configResult.data && !teamResult.data?.length) {
+    if (!projectsResult.data?.length && !configResult.data && !teamResult.data?.length) {
       return { data: null };
     }
 
-    // Build partial state from loaded data
     const partialState: Partial<AppState> = {};
 
-    if (videosResult.data && videosResult.data.length > 0) {
-      partialState.videos = videosResult.data;
+    if (projectsResult.data && projectsResult.data.length > 0) {
+      partialState.projects = projectsResult.data;
     }
 
-    if (configResult.data || teamResult.data?.length || daysOffResult.data?.length) {
+    if (configResult.data || teamResult.data?.length || daysOffResult.data?.length || templatesResult.data?.length) {
       partialState.config = {
         startDate: configResult.data?.startDate || '2026-01-08',
-        constraints: configResult.data?.constraints || ({} as AppState['config']['constraints']),
         team: teamResult.data || [],
         daysOff: daysOffResult.data || [],
+        templates: (templatesResult.data && templatesResult.data.length > 0) ? templatesResult.data : [],
+        publishWindowDays: configResult.data?.publishWindowDays ?? 7,
+        targetBufferVideos: configResult.data?.targetBufferVideos ?? 2,
       };
     }
 
@@ -389,55 +356,36 @@ export async function loadFromSupabase(): Promise<{
   }
 }
 
-// Sync all data to Supabase
 export async function syncToSupabase(state: AppState): Promise<{ success: boolean; error?: string }> {
-  console.log('syncToSupabase called, configured:', isSupabaseConfigured());
-
-  if (!isSupabaseConfigured()) {
-    return { success: false, error: 'Supabase not configured' };
-  }
+  if (!isSupabaseConfigured()) return { success: false, error: 'Supabase not configured' };
 
   try {
-    console.log('Starting sync - videos:', state.videos.length, 'team:', state.config.team.length, 'daysOff:', state.config.daysOff.length);
-
     // Save team first (days_off has FK to team)
     const teamResult = await saveTeam(state.config.team);
-    if (!teamResult.success) {
-      throw new Error(`Team: ${teamResult.error}`);
-    }
+    if (!teamResult.success) throw new Error(`Team: ${teamResult.error}`);
 
-    // Then save the rest in parallel
     const results = await Promise.all([
-      saveVideos(state.videos),
+      saveProjects(state.projects),
       saveConfig(state.config),
       saveDaysOff(state.config.daysOff),
+      saveTemplates(state.config.templates),
     ]);
 
     const errors = results.filter((r) => !r.success).map((r) => r.error);
-    if (errors.length > 0) {
-      console.error('Sync errors:', errors);
-      throw new Error(errors.join(', '));
-    }
+    if (errors.length > 0) throw new Error(errors.join(', '));
 
-    console.log('syncToSupabase completed successfully');
     return { success: true };
   } catch (err) {
-    console.error('syncToSupabase exception:', err);
     return { success: false, error: err instanceof Error ? err.message : 'Unknown error' };
   }
 }
 
-// Delete a video from Supabase
-export async function deleteVideo(videoId: string): Promise<{ success: boolean; error?: string }> {
+export async function deleteProject(projectId: string): Promise<{ success: boolean; error?: string }> {
   const client = getSupabaseClient();
   if (!client) return { success: false, error: 'Not connected' };
 
   try {
-    const { error } = await client
-      .from('videos')
-      .delete()
-      .eq('id', videoId);
-
+    const { error } = await client.from('projects').delete().eq('id', projectId);
     if (error) throw error;
     return { success: true };
   } catch (err) {
@@ -445,38 +393,46 @@ export async function deleteVideo(videoId: string): Promise<{ success: boolean; 
   }
 }
 
-// SQL to create tables (for reference/setup)
 export const CREATE_TABLES_SQL = `
--- Videos table
-CREATE TABLE IF NOT EXISTS videos (
+-- Projects table
+CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   number INTEGER NOT NULL,
   title TEXT NOT NULL,
   status TEXT NOT NULL,
-  video_type TEXT NOT NULL,
+  project_type TEXT NOT NULL DEFAULT 'personal',
   is_sponsored BOOLEAN DEFAULT false,
   is_paused BOOLEAN DEFAULT false,
   priority INTEGER NOT NULL,
-  client_deadline TEXT,
+  deadline TEXT,
+  template_id TEXT,
   phases JSONB NOT NULL,
   publish_date TEXT,
   actual_publish_date TEXT,
   notes TEXT
 );
 
+-- Templates table
+CREATE TABLE IF NOT EXISTS templates (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  phases JSONB NOT NULL DEFAULT '[]'
+);
+
 -- Config table
 CREATE TABLE IF NOT EXISTS config (
   id TEXT PRIMARY KEY DEFAULT 'default',
   start_date TEXT NOT NULL,
-  constraints JSONB NOT NULL
+  publish_window_days INTEGER DEFAULT 7,
+  target_buffer INTEGER DEFAULT 2
 );
 
 -- Team table
 CREATE TABLE IF NOT EXISTS team (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
-  role TEXT NOT NULL,
-  color TEXT NOT NULL
+  color TEXT NOT NULL,
+  work_days JSONB DEFAULT '[1,2,3,4,5]'
 );
 
 -- Days off table
@@ -488,14 +444,16 @@ CREATE TABLE IF NOT EXISTS days_off (
   UNIQUE(person_id, date)
 );
 
--- Enable Row Level Security (optional but recommended)
-ALTER TABLE videos ENABLE ROW LEVEL SECURITY;
+-- Enable RLS
+ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE templates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE team ENABLE ROW LEVEL SECURITY;
 ALTER TABLE days_off ENABLE ROW LEVEL SECURITY;
 
--- Create policies for anonymous access (for anon key)
-CREATE POLICY "Allow all for anon" ON videos FOR ALL USING (true);
+-- Anon access policies
+CREATE POLICY "Allow all for anon" ON projects FOR ALL USING (true);
+CREATE POLICY "Allow all for anon" ON templates FOR ALL USING (true);
 CREATE POLICY "Allow all for anon" ON config FOR ALL USING (true);
 CREATE POLICY "Allow all for anon" ON team FOR ALL USING (true);
 CREATE POLICY "Allow all for anon" ON days_off FOR ALL USING (true);

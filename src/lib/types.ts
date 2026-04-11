@@ -1,104 +1,86 @@
 // Core types for Content Pipeline Planner
 
-export type VideoStatus =
-  | 'idea'
-  | 'scripting'
-  | 'script_done'
-  | 'storyboarding'
-  | 'storyboard_review'
-  | 'ready_to_shoot'
-  | 'shooting'
-  | 'shot_done'
-  | 'editing'
-  | 'edit_review'
-  | 'polishing'
-  | 'ready'
-  | 'published';
+// ===== Workflow Templates =====
 
-export type PersonRole = 'creator' | 'editor';
+export interface PhaseConstraints {
+  allowedDays?: number[];   // 0=Sun..6=Sat — phase can only happen on these days
+  maxParallel?: number;     // max concurrent projects in this phase across all projects
+}
+
+export interface TemplatePhase {
+  name: string;
+  defaultDuration: number;          // days (supports decimals like 0.5)
+  defaultAssigneeId?: string;       // team member ID
+  dependsOn: string[];              // phase names that must finish first
+  constraints?: PhaseConstraints;
+}
+
+export interface WorkflowTemplate {
+  id: string;
+  name: string;
+  phases: TemplatePhase[];
+}
+
+// ===== Team =====
 
 export interface Person {
   id: string;
   name: string;
-  role: PersonRole;
   color: string;
+  workDays: number[];   // e.g. [1,2,3,4,5] for Mon-Fri
 }
 
 export interface DayOff {
   personId: string;
-  date: string; // ISO date string
+  date: string;
   reason?: string;
 }
 
-export interface VideoPhase {
+// ===== Projects =====
+
+export type ProjectStatus = 'active' | 'paused' | 'completed' | 'published';
+
+export interface ProjectPhase {
   name: string;
   status: 'pending' | 'in_progress' | 'completed' | 'blocked';
-  assignee: PersonRole;
+  assigneeId: string;               // team member ID
   startDate?: string;
   endDate?: string;
-  durationDays: number; // Supports decimals like 0.5, 0.3
-  isManualOverride?: boolean; // If true, scheduler won't auto-adjust this phase
-  manualShootDay?: number; // Override default shoot day (0-6)
-  dependsOn?: string[]; // phase names this depends on
+  durationDays: number;
+  dependsOn: string[];
+  constraints?: PhaseConstraints;
+  isManualOverride?: boolean;
 }
 
-export type VideoType = 'personal' | 'client';
-
-export interface Video {
+export interface Project {
   id: string;
   number: number;
   title: string;
-  status: VideoStatus;
-  videoType: VideoType;
+  templateId?: string;
+  status: ProjectStatus;
+  projectType: string;              // 'personal' | 'client' or custom
   isSponsored: boolean;
-  isPaused: boolean; // If true, video is on hold
-  priority: number; // Lower number = higher priority, used for ordering
-  clientDeadline?: string; // Hard deadline for client videos
-  phases: {
-    script: VideoPhase;
-    storyboard: VideoPhase;
-    shoot: VideoPhase;
-    edit: VideoPhase;
-    polish: VideoPhase;
-    review: VideoPhase;
-  };
+  isPaused: boolean;
+  priority: number;
+  deadline?: string;
+  phases: ProjectPhase[];           // ordered array
   publishDate?: string;
   actualPublishDate?: string;
   notes?: string;
 }
 
-export interface ScheduleConstraints {
-  // Shoot constraints
-  shootDays: number[]; // 0 = Sunday, 6 = Saturday
-  maxVideosPerShoot: number;
-
-  // Phase durations (supports decimals)
-  scriptDays: number;
-  storyboardDays: number;
-  editDays: number;
-  polishDays: number;
-  reviewDays: number;
-
-  // Parallel processing
-  storyboardCanOverlapScript: boolean; // Storyboard can start same day as script ends
-  editorCanOverlapWithCreator: boolean;
-  editorCanOverlapWithSelf: boolean; // Editor can work on multiple videos
-
-  // Publishing constraints
-  publishWindowDays: number; // 7-day rolling window
-  targetBufferVideos: number;
-
-  // Work days
-  creatorWorkDays: number[]; // which days creator works
-  editorWorkDays: number[]; // which days editor works
-}
+// ===== Config =====
 
 export interface ScheduleConfig {
   startDate: string;
-  constraints: ScheduleConstraints;
   team: Person[];
   daysOff: DayOff[];
+  templates: WorkflowTemplate[];
+  publishWindowDays: number;
+  targetBufferVideos: number;
 }
+
+// ===== Scheduling Results =====
 
 export interface BufferStatus {
   videosReady: number;
@@ -115,16 +97,16 @@ export interface BufferStatus {
 export interface ResourceAllocation {
   date: string;
   person: Person;
-  videoId: string;
+  projectId: string;
   phase: string;
-  utilization: number; // 0-100
+  utilization: number;
 }
 
 export interface ScheduleConflict {
   type: 'overlap' | 'missed_deadline' | 'idle_time' | 'constraint_violation';
   severity: 'error' | 'warning' | 'info';
   message: string;
-  affectedVideos: string[];
+  affectedProjects: string[];
   affectedPersons: string[];
   date: string;
 }
@@ -139,15 +121,14 @@ export interface WhatIfScenario {
 
 export type ScenarioChange =
   | { type: 'day_off'; personId: string; date: string }
-  | { type: 'early_publish'; videoId: string; newDate: string }
-  | { type: 'add_editor'; editor: Person }
-  | { type: 'change_cadence'; newCadenceDays: number }
-  | { type: 'skip_video'; videoId: string }
-  | { type: 'add_video'; insertAfter: string; isSponsored: boolean };
+  | { type: 'early_publish'; projectId: string; newDate: string }
+  | { type: 'add_member'; member: Person }
+  | { type: 'skip_project'; projectId: string }
+  | { type: 'add_project'; insertAfter: string; templateId: string };
 
 export interface ScenarioImpact {
   bufferChange: number;
-  deadlinesAffected: { videoId: string; oldDate: string; newDate: string }[];
+  deadlinesAffected: { projectId: string; oldDate: string; newDate: string }[];
   conflicts: ScheduleConflict[];
   recommendation: string;
 }
@@ -158,21 +139,19 @@ export interface CalendarEvent {
   start: string;
   end: string;
   allDay: boolean;
-  category: 'script' | 'storyboard' | 'shoot' | 'edit' | 'polish' | 'review' | 'publish' | 'analysis';
-  videoId?: string;
+  phaseName: string;
+  projectId?: string;
   personId?: string;
   color: string;
 }
 
-// View types
 export type ViewMode = 'dashboard' | 'pipeline' | 'calendar' | 'timeline' | 'simulator' | 'resources' | 'settings';
 
-// Store state
 export interface AppState {
   config: ScheduleConfig;
-  videos: Video[];
+  projects: Project[];
   currentView: ViewMode;
-  selectedVideoId: string | null;
+  selectedProjectId: string | null;
   scenarios: WhatIfScenario[];
   activeScenarioId: string | null;
 }
